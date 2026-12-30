@@ -1075,6 +1075,22 @@ export function TimerView({
                           <span className="stat-k">Samples</span>
                           <span className="stat-v">{selectedSolve.integrity.samples ?? 0}</span>
                         </div>
+                        <div>
+                          <span className="stat-k">Liveness</span>
+                          <span className="stat-v">
+                            {selectedSolve.integrity.livenessPassed
+                              ? 'passed'
+                              : selectedSolve.integrity.livenessPassed === false
+                                ? 'missing'
+                                : '—'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="stat-k">Dark</span>
+                          <span className="stat-v">
+                            {Math.round((selectedSolve.integrity.darkRatio ?? 0) * 100)}%
+                          </span>
+                        </div>
                       </div>
                     )}
                   <ul className="ac-detail-list">

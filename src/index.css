@@ -2244,6 +2244,35 @@ body {
   font-size: 11.5px;
 }
 
+.camera-challenge,
+.camera-live-ok {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  pointer-events: none;
+}
+
+.camera-challenge {
+  border-color: var(--amber);
+  color: var(--amber);
+  background: var(--amber-dim);
+}
+
+.camera-live-ok {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-dim);
+}
+
 .ac-dot {
   display: inline-block;
   width: 8px;

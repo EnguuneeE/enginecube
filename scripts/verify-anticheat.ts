@@ -2,10 +2,14 @@ import {
   assessSolve,
   assessSolves,
   CameraMetricsSummary,
+  canonicalSolveString,
+  dominantQuadrantDirection,
   estimateMoveCount,
   hashString,
   lastSealedHash,
   sealSolve,
+  sha256Sync,
+  SolveIntegrity,
 } from '../src/engine/anticheat';
 import { SolveRecord } from '../src/engine/stats';
 import { createCommitment, scrambleCommitment, verifyCommitment } from '../src/net/protocol';
@@ -28,6 +32,10 @@ const goodMetrics: CameraMetricsSummary = {
   durationMs: 12000,
   darkRatio: 0,
   droppedFrames: 1,
+  frameHash: 'ab12cd34ef56',
+  lumaStd: 18.5,
+  staticRatio: 0.05,
+  livenessPassed: true,
 };
 
 function mkSolve(timeMs: number, metrics: CameraMetricsSummary | null, prevHash: string, id: string): SolveRecord {
@@ -183,6 +191,142 @@ async function main() {
     check((await scrambleCommitment(SCRAMBLE, salt)) === hash, 'scramble commitment stable');
     const swapped = await scrambleCommitment("R U R' U R U2 R' U", salt);
     check(swapped !== hash, 'swapped scramble produces different commitment');
+  }
+
+  // 11. Synchronous SHA-256 matches known vectors and WebCrypto
+  {
+    check(
+      sha256Sync('') === 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      'sha256Sync empty-string vector'
+    );
+    check(
+      sha256Sync('abc') ===
+        'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      'sha256Sync "abc" vector'
+    );
+    const long = 'GENESIS|12345|OK|some scramble text that exceeds sixty-four bytes in length|cam=1|cov=0.95';
+    check(sha256Sync(long) === (await sha256Hex(long)), 'sha256Sync matches WebCrypto (multi-block)');
+    const unicode = "R U R' ← → ↑ ↓ éè";
+    check(sha256Sync(unicode) === (await sha256Hex(unicode)), 'sha256Sync matches WebCrypto (unicode)');
+  }
+
+  // 12. v2 seals are SHA-256; legacy v1 seals still verify
+  {
+    const s2 = mkSolve(12000, goodMetrics, 'GENESIS', 'v2a');
+    check(s2.integrity?.v === 2, 'new seals are v2');
+    check(/^[0-9a-f]{64}$/.test(s2.integrity?.hash ?? ''), 'v2 hash is 64-char hex');
+
+    const base = {
+      timeMs: 13000,
+      penalty: 'OK' as const,
+      scramble: SCRAMBLE,
+      puzzle: '3x3',
+      timestamp: 1700000000000,
+    };
+    const legacyMetrics: CameraMetricsSummary = {
+      coverage: 0.9,
+      longestStillGapMs: 500,
+      samples: 150,
+      durationMs: 13000,
+      darkRatio: 0,
+      droppedFrames: 2,
+    };
+    const v1: SolveIntegrity = {
+      v: 1,
+      hash: hashString(canonicalSolveString('GENESIS', base, legacyMetrics)),
+      prevHash: 'GENESIS',
+      camera: true,
+      coverage: 0.9,
+      longestStillGapMs: 500,
+      darkRatio: 0,
+      samples: 150,
+      droppedFrames: 2,
+    };
+    const legacySolve: SolveRecord = { id: 'legacy1', ...base, integrity: v1 };
+    const map = assessSolves([legacySolve]);
+    check(map.get('legacy1')?.chainOk === true, 'legacy v1 seal still verifies');
+  }
+
+  // 13. Tampering with the stored frame fingerprint breaks the v2 chain
+  {
+    const s = mkSolve(12000, goodMetrics, 'GENESIS', 'f1');
+    const tampered: SolveRecord = {
+      ...s,
+      integrity: { ...s.integrity!, frameHash: 'deadbeefdeadbeef' },
+    };
+    const map = assessSolves([tampered]);
+    check(map.get('f1')?.chainOk === false, 'frameHash tamper breaks chain');
+    check(map.get('f1')?.verdict === 'flagged', 'frameHash tamper flagged');
+  }
+
+  // 14. Liveness / static-scene / flat-brightness scoring
+  {
+    const noLiveness = assessSolve(
+      { timeMs: 12000, penalty: 'OK', scramble: SCRAMBLE, puzzle: '3x3' },
+      { ...goodMetrics, livenessPassed: false }
+    );
+    check(noLiveness.verdict === 'review', 'missing liveness -> review');
+    check(noLiveness.reasons.some((r) => /liveness/i.test(r)), 'liveness reason present');
+
+    const withLiveness = assessSolve(
+      { timeMs: 12000, penalty: 'OK', scramble: SCRAMBLE, puzzle: '3x3' },
+      goodMetrics
+    );
+    check(withLiveness.verdict === 'trusted', 'passed liveness stays trusted');
+
+    const staticScene = assessSolve(
+      { timeMs: 12000, penalty: 'OK', scramble: SCRAMBLE, puzzle: '3x3' },
+      { ...goodMetrics, staticRatio: 0.97 }
+    );
+    check(staticScene.riskScore >= 35, 'static frames despite motion -> risk');
+
+    const flatScene = assessSolve(
+      { timeMs: 12000, penalty: 'OK', scramble: SCRAMBLE, puzzle: '3x3' },
+      { ...goodMetrics, lumaStd: 0.4 }
+    );
+    check(flatScene.riskScore >= 20, 'flat brightness -> risk');
+  }
+
+  // 15. Personal-median anomaly and repeated identical times
+  {
+    let prev = 'GENESIS';
+    const history: SolveRecord[] = [];
+    for (let i = 0; i < 10; i++) {
+      const s = mkSolve(12000 + i * 211, goodMetrics, prev, `h${i}`);
+      prev = s.integrity!.hash;
+      history.push(s);
+    }
+    const jump = mkSolve(6000, goodMetrics, prev, 'jump1');
+    const map = assessSolves([...history, jump]);
+    const jumpAssessment = map.get('jump1');
+    check(jumpAssessment?.verdict === 'flagged', `sudden jump flagged (${jumpAssessment?.verdict})`);
+    check(
+      jumpAssessment?.reasons.some((r) => /recent solves|median|sudden jump/i.test(r)),
+      'sudden-jump reason present'
+    );
+
+    let prev2 = 'GENESIS';
+    const reps: SolveRecord[] = [];
+    for (let i = 0; i < 4; i++) {
+      const s = mkSolve(11000, goodMetrics, prev2, `r${i}`);
+      prev2 = s.integrity!.hash;
+      reps.push(s);
+    }
+    const repMap = assessSolves(reps);
+    check(
+      repMap.get('r3')?.reasons.some((r) => /Exact same time/i.test(r)),
+      'repeated identical time reason present'
+    );
+  }
+
+  // 16. Quadrant direction detection for the liveness challenge
+  {
+    check(dominantQuadrantDirection({ tl: 90, tr: 5, bl: 80, br: 5 }) === 'left', 'left dominant');
+    check(dominantQuadrantDirection({ tl: 5, tr: 95, bl: 5, br: 85 }) === 'right', 'right dominant');
+    check(dominantQuadrantDirection({ tl: 90, tr: 95, bl: 5, br: 5 }) === 'up', 'up dominant');
+    check(dominantQuadrantDirection({ tl: 5, tr: 5, bl: 90, br: 95 }) === 'down', 'down dominant');
+    check(dominantQuadrantDirection({ tl: 25, tr: 25, bl: 25, br: 25 }) === null, 'balanced -> null');
+    check(dominantQuadrantDirection({ tl: 0, tr: 0, bl: 0, br: 0 }) === null, 'zero energy -> null');
   }
 
   if (failures > 0) {

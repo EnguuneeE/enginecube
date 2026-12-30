@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { CameraMetricsSummary } from '../engine/anticheat';
+import {
+  CameraMetricsSummary,
+  dominantQuadrantDirection,
+  hashString,
+  LivenessDirection,
+} from '../engine/anticheat';
 
 interface CameraPanelProps {
   /** True while a solve timer is running on this device. */
@@ -14,6 +19,17 @@ const ANALYZE_W = 160;
 const ANALYZE_H = 120;
 const SAMPLE_MS = 100;
 const AUTO_STOP_STILL_MS = 900;
+/** How long a passed liveness wave stays valid for the next solve. */
+const LIVENESS_VALID_MS = 120000;
+const LIVENESS_STREAK = 5;
+
+const DIRECTION_ARROWS: Record<LivenessDirection, string> = {
+  left: '←',
+  right: '→',
+  up: '↑',
+  down: '↓',
+};
+const DIRECTIONS: LivenessDirection[] = ['left', 'right', 'up', 'down'];
 
 function emptySummary(): CameraMetricsSummary {
   return {
@@ -36,6 +52,8 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
   const [autoStop, setAutoStop] = useState(true);
   const [motionPct, setMotionPct] = useState(0);
   const [liveSummary, setLiveSummary] = useState<CameraMetricsSummary>(emptySummary());
+  const [challengeDir, setChallengeDir] = useState<LivenessDirection | null>(null);
+  const [lastPassAt, setLastPassAt] = useState(0);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -59,12 +77,27 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
   const longestStillRef = useRef(0);
   const motionSeenRef = useRef(false);
   const autoStoppedRef = useRef(false);
+  // Frame fingerprint / scene-variation accumulators
+  const frameChainRef = useRef('');
+  const prevFpRef = useRef<number | null>(null);
+  const staticRef = useRef(0);
+  const lumaMeanRef = useRef(0);
+  const lumaM2Ref = useRef(0);
+  const lumaCountRef = useRef(0);
+  // Liveness challenge state
+  const challengeRef = useRef<LivenessDirection | null>(null);
+  const passStreakRef = useRef(0);
+  const lastPassAtRef = useRef(0);
+  const nextChallengeAtRef = useRef(0);
+  const prevChallengeDirRef = useRef<LivenessDirection | null>(null);
+  const runLivenessRef = useRef(false);
 
   runningRef.current = running;
   onMetricsRef.current = onMetrics;
   onAutoStopRef.current = onAutoStop;
   thresholdRef.current = Math.max(0.004, 0.04 - (sensitivity / 100) * 0.036);
   autoStopRef.current = autoStop;
+  challengeRef.current = challengeDir;
 
   const summary = (): CameraMetricsSummary => {
     const total = totalRef.current;
@@ -75,6 +108,13 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
       durationMs: runStartRef.current > 0 ? performance.now() - runStartRef.current : 0,
       darkRatio: total > 0 ? darkRef.current / total : 0,
       droppedFrames: droppedRef.current,
+      frameHash: frameChainRef.current || null,
+      lumaStd:
+        lumaCountRef.current > 1
+          ? Math.sqrt(Math.max(0, lumaM2Ref.current / lumaCountRef.current))
+          : null,
+      staticRatio: total > 0 ? staticRef.current / total : null,
+      livenessPassed: runLivenessRef.current,
     };
   };
 
@@ -90,6 +130,15 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
     motionSeenRef.current = false;
     autoStoppedRef.current = false;
     prevGrayRef.current = null;
+    frameChainRef.current = '';
+    prevFpRef.current = null;
+    staticRef.current = 0;
+    lumaMeanRef.current = 0;
+    lumaM2Ref.current = 0;
+    lumaCountRef.current = 0;
+    runLivenessRef.current =
+      lastPassAtRef.current > 0 &&
+      performance.now() - lastPassAtRef.current <= LIVENESS_VALID_MS;
     setLiveSummary(emptySummary());
   };
 
@@ -180,26 +229,70 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
       const n = ANALYZE_W * ANALYZE_H;
       const gray = new Float32Array(n);
       let lumaSum = 0;
+      let fp = 2166136261;
       for (let i = 0; i < n; i++) {
         const o = i * 4;
         const luma = 0.299 * px[o] + 0.587 * px[o + 1] + 0.114 * px[o + 2];
         gray[i] = luma;
         lumaSum += luma;
+        if (i % 16 === 0) fp = Math.imul(fp ^ (luma >> 4), 16777619) >>> 0;
       }
       const meanLuma = lumaSum / n;
       let rawMotion = 0;
+      const energies = { tl: 0, tr: 0, bl: 0, br: 0 };
       const prev = prevGrayRef.current;
       if (prev) {
         let diff = 0;
-        for (let i = 0; i < n; i++) diff += Math.abs(gray[i] - prev[i]);
+        for (let i = 0; i < n; i++) {
+          const d = Math.abs(gray[i] - prev[i]);
+          diff += d;
+          const x = i % ANALYZE_W;
+          const y = (i / ANALYZE_W) | 0;
+          if (y < ANALYZE_H / 2) {
+            if (x < ANALYZE_W / 2) energies.tl += d;
+            else energies.tr += d;
+          } else if (x < ANALYZE_W / 2) energies.bl += d;
+          else energies.br += d;
+        }
         rawMotion = diff / n / 255;
       }
       prevGrayRef.current = gray;
       smoothMotionRef.current = smoothMotionRef.current * 0.55 + rawMotion * 0.45;
       setMotionPct(Math.min(100, Math.round(smoothMotionRef.current * 400)));
 
-      if (!runningRef.current) return;
       const now = performance.now();
+      if (!runningRef.current) {
+        // Liveness challenge: prompt a directional wave while idle; a pass is
+        // valid for the next solve started within LIVENESS_VALID_MS.
+        if (!challengeRef.current) {
+          if (nextChallengeAtRef.current === 0) {
+            nextChallengeAtRef.current = now + 1500;
+          } else if (now >= nextChallengeAtRef.current) {
+            const options = DIRECTIONS.filter((d) => d !== prevChallengeDirRef.current);
+            const dir = options[Math.floor(Math.random() * options.length)];
+            prevChallengeDirRef.current = dir;
+            challengeRef.current = dir;
+            passStreakRef.current = 0;
+            setChallengeDir(dir);
+          }
+        } else {
+          const dir = dominantQuadrantDirection(energies);
+          if (dir === challengeRef.current) {
+            passStreakRef.current++;
+            if (passStreakRef.current >= LIVENESS_STREAK) {
+              lastPassAtRef.current = now;
+              setLastPassAt(now);
+              challengeRef.current = null;
+              passStreakRef.current = 0;
+              setChallengeDir(null);
+              nextChallengeAtRef.current = now + LIVENESS_VALID_MS;
+            }
+          } else {
+            passStreakRef.current = 0;
+          }
+        }
+        return;
+      }
       if (runStartRef.current === 0) resetRun();
       const gap = now - lastSampleAtRef.current;
       lastSampleAtRef.current = now;
@@ -209,6 +302,15 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
       const step = Math.min(Math.max(gap, SAMPLE_MS), 1000);
       totalRef.current++;
       if (meanLuma < 10) darkRef.current++;
+      if (prevFpRef.current !== null && fp === prevFpRef.current) staticRef.current++;
+      prevFpRef.current = fp;
+      frameChainRef.current = hashString(
+        `${frameChainRef.current}:${fp.toString(16)}:${totalRef.current}`
+      );
+      lumaCountRef.current++;
+      const lumaDelta = meanLuma - lumaMeanRef.current;
+      lumaMeanRef.current += lumaDelta / lumaCountRef.current;
+      lumaM2Ref.current += lumaDelta * (meanLuma - lumaMeanRef.current);
       if (smoothMotionRef.current >= thresholdRef.current) {
         activeRef.current++;
         stillMsRef.current = 0;
@@ -264,6 +366,18 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
           playsInline
           muted
         />
+        {live && challengeDir && !running && (
+          <div className="camera-challenge mono">
+            Liveness — wave {DIRECTION_ARROWS[challengeDir]} {challengeDir}
+          </div>
+        )}
+        {live &&
+          !challengeDir &&
+          !running &&
+          lastPassAt > 0 &&
+          performance.now() - lastPassAt <= LIVENESS_VALID_MS && (
+            <div className="camera-live-ok mono">Live check passed</div>
+          )}
         {!live && (
           <div className="camera-placeholder">
             {error ? <p>{error}</p> : <p>{starting ? 'Requesting camera…' : 'Camera is off.'}</p>}
@@ -328,12 +442,14 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
           <span>longest still {(liveSummary.longestStillGapMs / 1000).toFixed(1)}s</span>
           <span>dark {Math.round(liveSummary.darkRatio * 100)}%</span>
           <span>samples {liveSummary.samples}</span>
+          <span>liveness {liveSummary.livenessPassed ? 'passed' : 'missing'}</span>
         </div>
       )}
 
       <p className="muted camera-note">
         Video is analyzed on-device at 10 fps and never recorded or uploaded — only motion
-        statistics are attached to your solves for anticheat.
+        statistics are attached to your solves for anticheat. Wave in the prompted direction
+        before a solve to pass the liveness check.
       </p>
     </section>
   );
