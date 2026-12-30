@@ -56,16 +56,16 @@ export function cloneCube(cube: CubeState): CubeState {
   };
 }
 
-type Vec3 = [number, number, number];
-type Axis = 'x' | 'y' | 'z';
+export type Vec3 = [number, number, number];
+export type Axis = 'x' | 'y' | 'z';
 
-interface FaceBasis {
+export interface FaceBasis {
   normal: Vec3;
   ec: Vec3; // increasing col (left -> right)
   er: Vec3; // increasing row (top -> bottom)
 }
 
-const FACE_BASIS: Record<FaceName, FaceBasis> = {
+export const FACE_BASIS: Record<FaceName, FaceBasis> = {
   U: { normal: [0, 1, 0], ec: [1, 0, 0], er: [0, 0, 1] },
   D: { normal: [0, -1, 0], ec: [1, 0, 0], er: [0, 0, -1] },
   F: { normal: [0, 0, 1], ec: [1, 0, 0], er: [0, -1, 0] },
@@ -217,7 +217,14 @@ export function parseMoves(alg: string): ParsedMove[] {
   return result;
 }
 
-export function applyMove(cube: CubeState, move: ParsedMove): CubeState {
+export interface MoveTransform {
+  axis: Axis;
+  dir: 1 | -1;
+  quarterTurns: 1 | 2;
+  predicate: (layerFromPlus: number, size: number) => boolean;
+}
+
+export function getMoveTransform(move: ParsedMove): MoveTransform {
   let axis: Axis;
   let baseDir: 1 | -1;
   let predicate: (layerFromPlus: number, size: number) => boolean;
@@ -285,14 +292,19 @@ export function applyMove(cube: CubeState, move: ParsedMove): CubeState {
       break;
   }
 
+  return {
+    axis,
+    dir: move.turns === 3 ? ((baseDir * -1) as 1 | -1) : baseDir,
+    quarterTurns: move.turns === 2 ? 2 : 1,
+    predicate,
+  };
+}
+
+export function applyMove(cube: CubeState, move: ParsedMove): CubeState {
+  const { axis, dir, quarterTurns, predicate } = getMoveTransform(move);
   let current = cube;
-  if (move.turns === 1) {
-    current = applyLayerRotation(current, axis, baseDir, predicate);
-  } else if (move.turns === 3) {
-    current = applyLayerRotation(current, axis, (baseDir * -1) as 1 | -1, predicate);
-  } else {
-    current = applyLayerRotation(current, axis, baseDir, predicate);
-    current = applyLayerRotation(current, axis, baseDir, predicate);
+  for (let i = 0; i < quarterTurns; i++) {
+    current = applyLayerRotation(current, axis, dir, predicate);
   }
   return current;
 }

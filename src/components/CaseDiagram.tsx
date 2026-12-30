@@ -4,6 +4,7 @@ import {
   ColorCode,
   computeLLPermArrows,
   createSolvedCube,
+  FaceName,
   invertAlg,
   STICKER_COLORS,
 } from '../engine/cube';
@@ -41,16 +42,16 @@ export function CaseDiagram({ algCase, size = 104, className, showArrows = true 
 
   // F2L and LBL step 1-4 use isometric 3D cube with non-relevant stickers dimmed
   if (mode === 'f2l' || mode === 'lbl') {
-    const maskFn = (face: 'U' | 'F' | 'R', idx: number, color: ColorCode): ColorCode => {
+    const maskFn = (face: FaceName, idx: number, color: ColorCode): ColorCode => {
       if (mode === 'lbl') return color;
-      // Keep U yellow stickers? Better: highlight W, G, O stickers belonging to FR pair & solved D/cross/slots
-      // Bottom 2 rows (F[3,4,6,7], R[4,5,7,8]) are already solved; dim unrelated U stickers except target pair colors
+      // Keep FR slot & solved D/cross/other slots visible; dim unrelated U stickers except target pair colors
       const isFRSlot =
+        (face === 'D' && idx === 2) ||
         (face === 'F' && (idx === 5 || idx === 8)) ||
         (face === 'R' && (idx === 3 || idx === 6));
       const isSolvedF2L =
-        (face === 'F' && idx >= 3 && !isFRSlot) ||
-        (face === 'R' && idx >= 3 && !isFRSlot);
+        (face === 'D' && idx !== 2) ||
+        ((face === 'F' || face === 'R' || face === 'B' || face === 'L') && idx >= 3 && !isFRSlot);
       if (isSolvedF2L) return color;
       if (color === 'W' || color === 'G' || color === 'O') return color;
       return 'X';

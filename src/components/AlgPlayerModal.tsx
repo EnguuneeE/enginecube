@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   applyMove,
   applyMoves,
@@ -11,7 +11,7 @@ import { formatTime } from '../engine/stats';
 import { AlgCase } from '../data/types';
 import { CaseProgress, CaseStatus } from '../utils/storage';
 import { CaseDiagram } from './CaseDiagram';
-import { CubeIso } from './CubeIso';
+import { ActiveTurn, CubeIso } from './CubeIso';
 import { CubeNet } from './CubeNet';
 
 interface AlgPlayerModalProps {
@@ -64,29 +64,140 @@ export function AlgPlayerModal({
 
   const [step, setStep] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [speedMs, setSpeedMs] = useState(520);
+  const [loop, setLoop] = useState(false);
+  const [speedMs, setSpeedMs] = useState(440);
   const [viewType, setViewType] = useState<'iso' | 'net'>('iso');
   const [copied, setCopied] = useState(false);
   const [editingCustom, setEditingCustom] = useState(false);
   const [customDraft, setCustomDraft] = useState(progress.customAlg ?? '');
   const [noteDraft, setNoteDraft] = useState(progress.note ?? '');
 
-  useEffect(() => {
-    setStep(0);
+  // Live 3D turn animation state
+  const [activeTurn, setActiveTurn] = useState<ActiveTurn | null>(null);
+  const [renderStep, setRenderStep] = useState(0);
+
+  const rafRef = useRef(0);
+  const pauseTimerRef = useRef(0);
+  const stepRef = useRef(0);
+  const playingRef = useRef(false);
+  const loopRef = useRef(false);
+  const speedRef = useRef(speedMs);
+
+  stepRef.current = step;
+  playingRef.current = playing;
+  loopRef.current = loop;
+  speedRef.current = speedMs;
+
+  const cancelAnim = useCallback(() => {
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
+    }
+    if (pauseTimerRef.current) {
+      window.clearTimeout(pauseTimerRef.current);
+      pauseTimerRef.current = 0;
+    }
+  }, []);
+
+  const animateMove = useCallback(
+    (fromStep: number, moveIndex: number, reverse: boolean, onDone: () => void) => {
+      const move = parsed[moveIndex];
+      if (!move) {
+        onDone();
+        return;
+      }
+      cancelAnim();
+      const duration = move.turns === 2 ? speedRef.current * 1.32 : speedRef.current;
+      const start = performance.now();
+      setRenderStep(fromStep);
+      setActiveTurn({ move, progress: 0, reverse });
+
+      const tick = (now: number) => {
+        const raw = Math.min(1, (now - start) / duration);
+        if (raw < 1) {
+          setActiveTurn({ move, progress: raw, reverse });
+          rafRef.current = requestAnimationFrame(tick);
+        } else {
+          const nextStep = reverse ? moveIndex : moveIndex + 1;
+          setActiveTurn(null);
+          setRenderStep(nextStep);
+          setStep(nextStep);
+          stepRef.current = nextStep;
+          onDone();
+        }
+      };
+
+      rafRef.current = requestAnimationFrame(tick);
+    },
+    [cancelAnim, parsed]
+  );
+
+  // Drive continuous playback when playing === true
+  const startPlayback = useCallback(
+    (startFrom: number) => {
+      if (parsed.length === 0) return;
+      let idx = startFrom;
+      if (idx >= parsed.length) {
+        idx = 0;
+        setStep(0);
+        setRenderStep(0);
+        stepRef.current = 0;
+      }
+      setPlaying(true);
+      playingRef.current = true;
+
+      const playNext = () => {
+        if (!playingRef.current) return;
+        const cur = stepRef.current;
+        if (cur >= parsed.length) {
+          if (loopRef.current) {
+            pauseTimerRef.current = window.setTimeout(() => {
+              if (!playingRef.current) return;
+              setActiveTurn(null);
+              setRenderStep(0);
+              setStep(0);
+              stepRef.current = 0;
+              pauseTimerRef.current = window.setTimeout(playNext, 160);
+            }, 420);
+          } else {
+            setPlaying(false);
+            playingRef.current = false;
+          }
+          return;
+        }
+        animateMove(cur, cur, false, () => {
+          if (!playingRef.current) return;
+          const gap = Math.max(45, Math.round(speedRef.current * 0.14));
+          pauseTimerRef.current = window.setTimeout(playNext, gap);
+        });
+      };
+
+      playNext();
+    },
+    [animateMove, parsed.length]
+  );
+
+  const stopPlayback = useCallback(() => {
     setPlaying(false);
-  }, [activeAlg]);
+    playingRef.current = false;
+    cancelAnim();
+    setActiveTurn(null);
+    setRenderStep(stepRef.current);
+  }, [cancelAnim]);
 
   useEffect(() => {
-    if (!playing) return;
-    if (step >= parsed.length) {
-      setPlaying(false);
-      return;
-    }
-    const id = window.setTimeout(() => {
-      setStep((s) => Math.min(parsed.length, s + 1));
-    }, speedMs);
-    return () => window.clearTimeout(id);
-  }, [playing, step, parsed.length, speedMs]);
+    cancelAnim();
+    setPlaying(false);
+    playingRef.current = false;
+    setActiveTurn(null);
+    setStep(0);
+    setRenderStep(0);
+    stepRef.current = 0;
+  }, [activeAlg, cancelAnim]);
+
+  useEffect(() => {
+    return () => cancelAnim();
+  }, [cancelAnim]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -95,6 +206,46 @@ export function AlgPlayerModal({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  const handleStepNext = () => {
+    if (playing) stopPlayback();
+    if (step >= parsed.length) return;
+    if (viewType === 'iso') {
+      animateMove(step, step, false, () => {});
+    } else {
+      const next = step + 1;
+      setStep(next);
+      setRenderStep(next);
+    }
+  };
+
+  const handleStepPrev = () => {
+    if (playing) stopPlayback();
+    if (step <= 0) return;
+    if (viewType === 'iso') {
+      animateMove(step, step - 1, true, () => {});
+    } else {
+      const next = step - 1;
+      setStep(next);
+      setRenderStep(next);
+    }
+  };
+
+  const handleJump = (targetStep: number) => {
+    stopPlayback();
+    if (viewType === 'iso' && targetStep === step + 1) {
+      animateMove(step, step, false, () => {});
+      return;
+    }
+    if (viewType === 'iso' && targetStep === step - 1) {
+      animateMove(step, step - 1, true, () => {});
+      return;
+    }
+    setActiveTurn(null);
+    setStep(targetStep);
+    setRenderStep(targetStep);
+    stepRef.current = targetStep;
+  };
 
   const best = progress.timesMs.length > 0 ? Math.min(...progress.timesMs) : null;
   const mean =
@@ -107,6 +258,12 @@ export function AlgPlayerModal({
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1200);
   };
+
+  const highlightedMoveIdx = activeTurn
+    ? activeTurn.reverse
+      ? step - 1
+      : renderStep
+    : step - 1;
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -123,31 +280,44 @@ export function AlgPlayerModal({
         </div>
 
         <div className="modal-body-grid">
-          {/* Left: Playback stage */}
+          {/* Left: Animated Playback Stage */}
           <div className="player-stage">
             <div className="player-top-toggle">
               <CaseDiagram algCase={algCase} size={58} />
-              <div className="seg-group compact">
-                <button
-                  className={viewType === 'iso' ? 'active' : ''}
-                  onClick={() => setViewType('iso')}
-                >
-                  3D
-                </button>
-                <button
-                  className={viewType === 'net' ? 'active' : ''}
-                  onClick={() => setViewType('net')}
-                >
-                  Net
-                </button>
+              <div className="row-gap-xs">
+                <div className="seg-group compact">
+                  <button
+                    className={viewType === 'iso' ? 'active' : ''}
+                    onClick={() => setViewType('iso')}
+                  >
+                    3D
+                  </button>
+                  <button
+                    className={viewType === 'net' ? 'active' : ''}
+                    onClick={() => {
+                      setActiveTurn(null);
+                      setViewType('net');
+                    }}
+                  >
+                    Net
+                  </button>
+                </div>
               </div>
             </div>
 
             <div className="player-cube-box">
               {viewType === 'iso' ? (
-                <CubeIso cube={states[step] ?? states[0]} size={184} />
+                <CubeIso
+                  cube={states[renderStep] ?? states[0]}
+                  size={200}
+                  activeTurn={activeTurn}
+                  interactive
+                />
               ) : (
-                <CubeNet cube={states[step] ?? states[0]} width={220} />
+                <CubeNet cube={states[step] ?? states[0]} width={224} />
+              )}
+              {viewType === 'iso' && (
+                <span className="orbit-hint mono">Drag to orbit · Dbl-click reset</span>
               )}
             </div>
 
@@ -155,11 +325,8 @@ export function AlgPlayerModal({
               {parsed.map((m, i) => (
                 <button
                   key={`${m.raw}-${i}`}
-                  className={`move-chip mono ${i === step - 1 ? 'current' : i < step ? 'done' : ''}`}
-                  onClick={() => {
-                    setPlaying(false);
-                    setStep(i + 1);
-                  }}
+                  className={`move-chip mono ${i === highlightedMoveIdx ? 'current' : i < step ? 'done' : ''}`}
+                  onClick={() => handleJump(i + 1)}
                 >
                   {m.raw}
                 </button>
@@ -167,24 +334,27 @@ export function AlgPlayerModal({
             </div>
 
             <div className="player-controls">
-              <button className="btn-sm" onClick={() => { setPlaying(false); setStep(0); }} disabled={step === 0}>
+              <button
+                className="btn-sm"
+                onClick={() => handleJump(0)}
+                disabled={step === 0 && !activeTurn && !playing}
+              >
                 Reset
               </button>
               <button
                 className="btn-sm"
-                onClick={() => { setPlaying(false); setStep((s) => Math.max(0, s - 1)); }}
-                disabled={step === 0}
+                onClick={handleStepPrev}
+                disabled={step === 0 && !playing}
               >
                 Prev
               </button>
               <button
                 className="btn-sm primary"
                 onClick={() => {
-                  if (step >= parsed.length) {
-                    setStep(0);
-                    setPlaying(true);
+                  if (playing) {
+                    stopPlayback();
                   } else {
-                    setPlaying((p) => !p);
+                    startPlayback(step >= parsed.length ? 0 : step);
                   }
                 }}
               >
@@ -192,20 +362,27 @@ export function AlgPlayerModal({
               </button>
               <button
                 className="btn-sm"
-                onClick={() => { setPlaying(false); setStep((s) => Math.min(parsed.length, s + 1)); }}
-                disabled={step >= parsed.length}
+                onClick={handleStepNext}
+                disabled={step >= parsed.length && !playing}
               >
                 Next
+              </button>
+              <button
+                className={`btn-sm ${loop ? 'active-btn' : ''}`}
+                onClick={() => setLoop((v) => !v)}
+                title="Loop animation"
+              >
+                Loop
               </button>
               <select
                 className="select-sm mono"
                 value={speedMs}
                 onChange={(e) => setSpeedMs(Number(e.target.value))}
-                aria-label="Playback speed"
+                aria-label="Animation speed"
               >
-                <option value={800}>0.5×</option>
-                <option value={520}>1×</option>
-                <option value={280}>2×</option>
+                <option value={720}>0.5×</option>
+                <option value={440}>1×</option>
+                <option value={220}>2×</option>
               </select>
             </div>
           </div>

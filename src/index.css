@@ -1471,10 +1471,20 @@ select {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  min-height: 210px;
-  display: grid;
-  place-items: center;
-  padding: 12px;
+  min-height: 224px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 10px 12px 8px;
+}
+
+.orbit-hint {
+  font-size: 10px;
+  color: var(--text-muted);
+  opacity: 0.72;
+  letter-spacing: 0.03em;
 }
 
 .player-moves {
