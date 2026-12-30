@@ -1,3 +1,5 @@
+import type { SolveIntegrity } from './anticheat';
+
 export type Penalty = 'OK' | '+2' | 'DNF';
 
 export interface SolveRecord {
@@ -8,6 +10,7 @@ export interface SolveRecord {
   puzzle: string;
   timestamp: number;
   note?: string;
+  integrity?: SolveIntegrity;
 }
 
 export function effectiveTimeMs(solve: SolveRecord): number {

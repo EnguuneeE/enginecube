@@ -10,8 +10,15 @@ import {
   Penalty,
   SolveRecord,
 } from '../engine/stats';
+import {
+  assessSolves,
+  CameraMetricsSummary,
+  lastSealedHash,
+  sealSolve,
+} from '../engine/anticheat';
 import { playBeep } from '../utils/audio';
 import { AppSettings, Session } from '../utils/storage';
+import { CameraPanel } from './CameraPanel';
 import { CubeNet } from './CubeNet';
 import { TrendChart } from './TrendChart';
 
@@ -84,6 +91,7 @@ export function TimerView({
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const startTimeRef = useRef(0);
@@ -95,6 +103,7 @@ export function TimerView({
   const warned8Ref = useRef(false);
   const warned12Ref = useRef(false);
   const prevPuzzleRef = useRef<PuzzleId>(puzzle);
+  const cameraMetricsRef = useRef<CameraMetricsSummary | null>(null);
 
   phaseRef.current = phase;
   inspectPenaltyRef.current = inspectPenalty;
@@ -187,18 +196,26 @@ export function TimerView({
     setElapsedMs(finalMs);
     setPhase('stopped_wait');
     const penalty: Penalty = settings.inspection ? inspectPenaltyRef.current : 'OK';
-    onAddSolve({
-      id: `sv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    const base = {
       timeMs: finalMs,
       penalty,
       scramble: currentScramble,
       puzzle,
       timestamp: Date.now(),
+    };
+    onAddSolve({
+      id: `sv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      ...base,
+      integrity: sealSolve(base, lastSealedHash(solves), cameraOpen ? cameraMetricsRef.current : null),
     });
     inspectStartRef.current = 0;
     setInspectPenalty('OK');
     nextScramble();
-  }, [currentScramble, nextScramble, onAddSolve, puzzle, settings.inspection]);
+  }, [cameraOpen, currentScramble, nextScramble, onAddSolve, puzzle, settings.inspection, solves]);
+
+  const handleCameraAutoStop = useCallback(() => {
+    if (phaseRef.current === 'running') finishSolve();
+  }, [finishSolve]);
 
   const beginHold = useCallback(() => {
     const p = phaseRef.current;
@@ -363,6 +380,29 @@ export function TimerView({
   }, []);
 
   const stats = useMemo(() => computeSessionStats(solves), [solves]);
+  const ac = useMemo(() => {
+    const map = assessSolves(solves);
+    let trusted = 0;
+    let review = 0;
+    let flagged = 0;
+    let unsealed = 0;
+    let brokenLinks = 0;
+    for (const s of solves) {
+      if (!s.integrity) {
+        unsealed++;
+        continue;
+      }
+      const a = map.get(s.id);
+      if (!a) continue;
+      if (!a.chainOk) brokenLinks++;
+      if (a.verdict === 'trusted') trusted++;
+      else if (a.verdict === 'review') review++;
+      else flagged++;
+    }
+    return { map, trusted, review, flagged, unsealed, brokenLinks };
+  }, [solves]);
+  const verdictOf = (s: SolveRecord) =>
+    !s.integrity ? ('unsealed' as const) : (ac.map.get(s.id)?.verdict ?? 'review');
   const lastSolve = solves[solves.length - 1] ?? null;
 
   const previewCube = useMemo(() => {
@@ -415,13 +455,18 @@ export function TimerView({
     e.preventDefault();
     const ms = parseManualTimeInput(manualInput);
     if (ms === null) return;
-    onAddSolve({
-      id: `sv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    const base = {
       timeMs: ms,
-      penalty: 'OK',
+      penalty: 'OK' as Penalty,
       scramble: currentScramble,
       puzzle,
       timestamp: Date.now(),
+    };
+    onAddSolve({
+      id: `sv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      ...base,
+      // Manual entries are sealed without camera attestation (verdict: review).
+      integrity: sealSolve(base, lastSealedHash(solves), null),
     });
     setManualInput('');
     nextScramble();
@@ -616,6 +661,30 @@ export function TimerView({
             </div>
           </div>
 
+          {solves.length > 0 && (
+            <div className="sidebar-section">
+              <div className="detail-label-row">
+                <span className="detail-label">Anticheat</span>
+                <span className="pill-tag mono">
+                  {ac.brokenLinks === 0 ? 'chain intact' : `${ac.brokenLinks} broken link${ac.brokenLinks === 1 ? '' : 's'}`}
+                </span>
+              </div>
+              <div className="ac-chips mono">
+                <span className="ac-chip trusted">{ac.trusted} trusted</span>
+                <span className="ac-chip review">{ac.review} review</span>
+                <span className="ac-chip flagged">{ac.flagged} flagged</span>
+                {ac.unsealed > 0 && <span className="ac-chip">{ac.unsealed} unsealed</span>}
+              </div>
+              <p className="muted duel-hint mt-xs">
+                {ac.flagged > 0
+                  ? 'Flagged solves are marked with a red dot in history — tap one for details.'
+                  : cameraOpen
+                    ? 'Camera attestation on: new solves are scored against motion coverage and pace.'
+                    : 'Open the camera panel to attest solves with motion data.'}
+              </p>
+            </div>
+          )}
+
           <div className="sidebar-section">
             <TrendChart solves={solves} precision={settings.precision} />
           </div>
@@ -640,7 +709,9 @@ export function TimerView({
                       className="history-row mono"
                       onClick={() => setSelectedSolveId(s.id)}
                     >
-                      <span className="muted">{idx + 1}</span>
+                      <span className="muted" title={`Anticheat: ${verdictOf(s)}`}>
+                        <span className={`ac-dot ${verdictOf(s)}`} /> {idx + 1}
+                      </span>
                       <span
                         className={
                           s.penalty === 'DNF'
@@ -742,6 +813,13 @@ export function TimerView({
                 >
                   Options
                 </button>
+                <button
+                  className={`btn-sm ${cameraOpen ? 'active-btn' : ''}`}
+                  onClick={() => setCameraOpen((v) => !v)}
+                  title="Camera input + anticheat attestation"
+                >
+                  Camera
+                </button>
               </div>
             </div>
 
@@ -815,6 +893,16 @@ export function TimerView({
               {currentScramble}
             </div>
           </div>
+        )}
+
+        {cameraOpen && (
+          <CameraPanel
+            running={isRunning}
+            onAutoStop={handleCameraAutoStop}
+            onMetrics={(m) => {
+              cameraMetricsRef.current = m;
+            }}
+          />
         )}
 
         {/* Center Timer Pad */}
@@ -953,6 +1041,62 @@ export function TimerView({
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div className="detail-section">
+              <div className="detail-label-row">
+                <span className="detail-label">Anticheat</span>
+                {selectedSolve.integrity ? (
+                  <span className={`ac-chip ${verdictOf(selectedSolve)}`}>
+                    {verdictOf(selectedSolve)} · risk {ac.map.get(selectedSolve.id)?.riskScore ?? 0}
+                  </span>
+                ) : (
+                  <span className="ac-chip">unsealed</span>
+                )}
+              </div>
+              {selectedSolve.integrity ? (
+                <>
+                  {selectedSolve.integrity.camera &&
+                    selectedSolve.integrity.coverage !== null && (
+                      <div className="ac-metrics-grid mono">
+                        <div>
+                          <span className="stat-k">Coverage</span>
+                          <span className="stat-v">
+                            {Math.round((selectedSolve.integrity.coverage ?? 0) * 100)}%
+                          </span>
+                        </div>
+                        <div>
+                          <span className="stat-k">Longest still</span>
+                          <span className="stat-v">
+                            {((selectedSolve.integrity.longestStillGapMs ?? 0) / 1000).toFixed(1)}s
+                          </span>
+                        </div>
+                        <div>
+                          <span className="stat-k">Samples</span>
+                          <span className="stat-v">{selectedSolve.integrity.samples ?? 0}</span>
+                        </div>
+                      </div>
+                    )}
+                  <ul className="ac-detail-list">
+                    {(ac.map.get(selectedSolve.id)?.reasons ?? []).map((r) => (
+                      <li key={r}>{r}</li>
+                    ))}
+                    <li>
+                      {ac.map.get(selectedSolve.id)?.chainOk
+                        ? 'Hash chain intact'
+                        : 'Hash chain broken — see flags above'}
+                    </li>
+                  </ul>
+                  <span className="muted mono" style={{ fontSize: 10.5 }}>
+                    seal {selectedSolve.integrity.hash.slice(0, 12)}… ←{' '}
+                    {selectedSolve.integrity.prevHash.slice(0, 12)}…
+                  </span>
+                </>
+              ) : (
+                <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+                  Recorded before anticheat sealing was enabled.
+                </p>
+              )}
             </div>
 
             <div className="detail-section">

@@ -1,3 +1,4 @@
+import { DuelMatchRecord } from '../engine/duel';
 import { PuzzleId } from '../engine/scramble';
 import { SolveRecord } from '../engine/stats';
 
@@ -33,6 +34,7 @@ export interface StoredState {
   activeSessionId: string;
   progress: Record<string, CaseProgress>;
   settings: AppSettings;
+  duels: DuelMatchRecord[];
 }
 
 const STORAGE_KEY = 'cubelab.v1.state';
@@ -75,6 +77,7 @@ export function loadState(): StoredState {
         activeSessionId,
         progress: parsed.progress ?? {},
         settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
+        duels: Array.isArray(parsed.duels) ? parsed.duels : [],
       };
     }
   } catch {
@@ -87,6 +90,7 @@ export function loadState(): StoredState {
     activeSessionId: initial.id,
     progress: {},
     settings: DEFAULT_SETTINGS,
+    duels: [],
   };
 }
 

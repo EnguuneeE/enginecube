@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
+import { DuelMatchRecord } from './engine/duel';
 import { PuzzleId } from './engine/scramble';
 import { Penalty, SolveRecord } from './engine/stats';
+import { DuelView } from './components/DuelView';
 import { MethodTrainerView } from './components/MethodTrainerView';
 import { ScrambleView } from './components/ScrambleView';
 import { TimerView } from './components/TimerView';
@@ -14,7 +16,7 @@ import {
   StoredState,
 } from './utils/storage';
 
-type Tab = 'timer' | 'methods' | 'scrambles';
+type Tab = 'timer' | 'methods' | 'scrambles' | 'duel';
 
 export function App() {
   const [state, setState] = useState<StoredState>(() => loadState());
@@ -190,6 +192,20 @@ export function App() {
     });
   }, []);
 
+  const handleRecordDuel = useCallback((match: DuelMatchRecord) => {
+    setState((prev) => {
+      const existing = prev.duels.some((d) => d.id === match.id);
+      const duels = existing
+        ? prev.duels.map((d) => (d.id === match.id ? match : d))
+        : [match, ...prev.duels].slice(0, 200);
+      return { ...prev, duels };
+    });
+  }, []);
+
+  const handleClearDuels = useCallback(() => {
+    setState((prev) => ({ ...prev, duels: [] }));
+  }, []);
+
   const handleExportCSV = () => {
     const csv = exportSessionsCSV(activeSession);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
@@ -227,6 +243,7 @@ export function App() {
               : parsed.sessions![0].id,
           progress: parsed.progress ?? prev.progress,
           settings: { ...prev.settings, ...(parsed.settings ?? {}) },
+          duels: Array.isArray(parsed.duels) ? parsed.duels : prev.duels,
         }));
       } catch {
         window.alert('Invalid JSON file.');
@@ -273,6 +290,9 @@ export function App() {
             onClick={() => setTab('scrambles')}
           >
             Scrambles
+          </button>
+          <button className={tab === 'duel' ? 'active' : ''} onClick={() => setTab('duel')}>
+            Duels
           </button>
         </nav>
 
@@ -344,6 +364,18 @@ export function App() {
         )}
 
         {tab === 'scrambles' && <ScrambleView onSendToTimer={handleSendToTimer} />}
+
+        {tab === 'duel' && (
+          <DuelView
+            sessions={state.sessions}
+            activeSession={activeSession}
+            settings={state.settings}
+            duels={state.duels}
+            onRecordDuel={handleRecordDuel}
+            onClearDuels={handleClearDuels}
+            onAddSolve={handleAddSolve}
+          />
+        )}
       </div>
     </div>
   );
