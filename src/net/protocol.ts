@@ -36,7 +36,9 @@ export type OnlineMessage =
   | { type: 'ready' }
   | { type: 'commit'; round: number; commitment: string }
   | { type: 'reveal'; round: number; reveal: RevealData }
-  | { type: 'bye'; reason?: string };
+  | { type: 'bye'; reason?: string }
+  /** Sent by the relay server when it detects a protocol violation by the opponent. */
+  | { type: 'cheat'; reason: string };
 
 export function commitmentInput(
   round: number,

@@ -29,12 +29,14 @@ import { generateScramble, getPuzzleMeta, PuzzleId, PUZZLES } from '../engine/sc
 import { formatSolveTime, formatTime, Penalty, SolveRecord } from '../engine/stats';
 import { createCommitment, OnlineMessage, RevealData, scrambleCommitment, verifyCommitment } from '../net/protocol';
 import { usePeerConnection } from '../net/peer';
+import { useServerConnection } from '../net/serverPeer';
 import { playBeep } from '../utils/audio';
 import { randomSalt } from '../utils/hash';
 import { AppSettings, Session } from '../utils/storage';
 import { CameraPanel } from './CameraPanel';
 import { CubeNet } from './CubeNet';
 import { OnlineLinkPanel } from './OnlineLinkPanel';
+import { ServerLinkPanel } from './ServerLinkPanel';
 
 type TimerPhase =
   | 'idle'
@@ -97,6 +99,15 @@ export function DuelView({
   const [friendName, setFriendName] = useState('Player 2');
   const [recordToSession, setRecordToSession] = useState(true);
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [onlineTransport, setOnlineTransport] = useState<'manual' | 'server'>(() => {
+    try {
+      return window.localStorage.getItem('enginecube.onlineTransport') === 'server'
+        ? 'server'
+        : 'manual';
+    } catch {
+      return 'manual';
+    }
+  });
   const [remotePeerName, setRemotePeerName] = useState('');
   const [guestReady, setGuestReady] = useState(false);
   const [countdownSec, setCountdownSec] = useState(0);
@@ -811,6 +822,12 @@ export function DuelView({
           opponentRevealRef.current = { round: msg.round, reveal: msg.reveal };
           void tryCompleteOnlineRound();
           return;
+        case 'cheat':
+          if (!finalRecord && screen === 'match' && matchId) {
+            setOnlineNote(`Server flagged your opponent: ${msg.reason}`);
+            finalizeMatch(rounds, 'player', true);
+          }
+          return;
         case 'bye':
           if (!finalRecord && screen === 'match' && matchId) {
             setOnlineNote(
@@ -845,8 +862,19 @@ export function DuelView({
     onOpen: handlePeerOpen,
     onDisconnect: handlePeerDisconnect,
   });
-  peerSendRef.current = peer.send;
-  peerRoleRef.current = peer.role;
+  const serverConn = useServerConnection({
+    onMessage: (msg) => {
+      void handlePeerMessage(msg);
+    },
+    onOpen: handlePeerOpen,
+    onDisconnect: handlePeerDisconnect,
+  });
+
+  // Route duel protocol messages through the selected transport.
+  peerSendRef.current = (msg) =>
+    onlineTransport === 'server' ? serverConn.send(msg) : peer.send(msg);
+  peerRoleRef.current = onlineTransport === 'server' ? serverConn.role : peer.role;
+  const onlineRole = onlineTransport === 'server' ? serverConn.role : peer.role;
 
   const leaveOnline = useCallback(() => {
     suppressDisconnectRef.current = true;
@@ -863,12 +891,32 @@ export function DuelView({
     }
   }, [peer, resetAttempt, resetOnlineProtocol, screen]);
 
+  const leaveServer = useCallback(() => {
+    suppressDisconnectRef.current = true;
+    serverConn.send({ type: 'bye', reason: 'left' });
+    serverConn.disconnect();
+    resetOnlineProtocol();
+    setRemotePeerName('');
+    setOnlineNote(null);
+    if (screen === 'match') {
+      resetAttempt();
+      setRounds([]);
+      setFinalRecord(null);
+      setScreen('setup');
+    }
+  }, [resetAttempt, resetOnlineProtocol, screen, serverConn]);
+
   const concedeMatch = () => {
     if (!matchId) return;
     if (mode === 'online') {
       suppressDisconnectRef.current = true;
-      peer.send({ type: 'bye', reason: 'conceded' });
-      peer.disconnect();
+      if (onlineTransport === 'server') {
+        serverConn.send({ type: 'bye', reason: 'conceded' });
+        serverConn.disconnect();
+      } else {
+        peer.send({ type: 'bye', reason: 'conceded' });
+        peer.disconnect();
+      }
     }
     resetAttempt();
     finalizeMatch(rounds, 'opponent', true);
@@ -878,8 +926,13 @@ export function DuelView({
     if (!window.confirm('Abandon this duel? It will not be saved to your history.')) return;
     if (mode === 'online') {
       suppressDisconnectRef.current = true;
-      peer.send({ type: 'bye', reason: 'left' });
-      peer.disconnect();
+      if (onlineTransport === 'server') {
+        serverConn.send({ type: 'bye', reason: 'left' });
+        serverConn.disconnect();
+      } else {
+        peer.send({ type: 'bye', reason: 'left' });
+        peer.disconnect();
+      }
       resetOnlineProtocol();
     }
     resetAttempt();
@@ -900,10 +953,10 @@ export function DuelView({
 
   const rematch = () => {
     if (mode === 'online') {
-      if (peer.role === 'host') {
+      if (onlineRole === 'host') {
         void startOnlineMatchAsHost();
       } else {
-        peer.send({ type: 'ready' });
+        peerSendRef.current({ type: 'ready' });
         resetOnlineProtocol();
         setRounds([]);
         setFinalRecord(null);
@@ -1065,12 +1118,55 @@ export function DuelView({
                 </div>
               </div>
             ) : mode === 'online' ? (
-              <OnlineLinkPanel
-                peer={peer}
-                peerName={remotePeerName}
-                onStartAsHost={() => void startOnlineMatchAsHost()}
-                onLeave={leaveOnline}
-              />
+              <>
+                <div className="duel-field">
+                  <span className="detail-label">Connection method</span>
+                  <div className="seg-group full">
+                    <button
+                      className={onlineTransport === 'server' ? 'active' : ''}
+                      onClick={() => {
+                        setOnlineTransport('server');
+                        try {
+                          window.localStorage.setItem('enginecube.onlineTransport', 'server');
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                    >
+                      Server room
+                    </button>
+                    <button
+                      className={onlineTransport === 'manual' ? 'active' : ''}
+                      onClick={() => {
+                        setOnlineTransport('manual');
+                        try {
+                          window.localStorage.setItem('enginecube.onlineTransport', 'manual');
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                    >
+                      Manual codes (no server)
+                    </button>
+                  </div>
+                </div>
+                {onlineTransport === 'server' ? (
+                  <ServerLinkPanel
+                    conn={serverConn}
+                    localName={playerSideName}
+                    peerName={remotePeerName}
+                    onStartAsHost={() => void startOnlineMatchAsHost()}
+                    onLeave={leaveServer}
+                  />
+                ) : (
+                  <OnlineLinkPanel
+                    peer={peer}
+                    peerName={remotePeerName}
+                    onStartAsHost={() => void startOnlineMatchAsHost()}
+                    onLeave={leaveOnline}
+                  />
+                )}
+              </>
             ) : (
               <div className="duel-field">
                 <span className="detail-label">Player 2 name</span>
@@ -1100,7 +1196,7 @@ export function DuelView({
                 <select
                   className="select-full"
                   value={puzzle}
-                  disabled={mode === 'online' && peer.role === 'guest'}
+                  disabled={mode === 'online' && onlineRole === 'guest'}
                   onChange={(e) => setPuzzle(e.target.value as PuzzleId)}
                   aria-label="Puzzle event"
                 >
@@ -1127,7 +1223,7 @@ export function DuelView({
                     <button
                       key={n}
                       className={winsNeeded === n ? 'active' : ''}
-                      disabled={mode === 'online' && peer.role === 'guest'}
+                      disabled={mode === 'online' && onlineRole === 'guest'}
                       onClick={() => setWinsNeeded(n)}
                     >
                       First to {n}
@@ -1426,13 +1522,13 @@ export function DuelView({
                 </p>
                 <button
                   className="btn-sm primary duel-start-btn"
-                  disabled={mode === 'online' && peer.role === 'host' && !decided && !guestReady}
+                  disabled={mode === 'online' && onlineRole === 'host' && !decided && !guestReady}
                   onClick={advanceRound}
                 >
                   {decided
                     ? 'Finish match'
                     : mode === 'online'
-                      ? peer.role === 'host'
+                      ? onlineRole === 'host'
                         ? guestReady
                           ? `Start round ${rounds.length + 1}`
                           : 'Waiting for opponent…'

@@ -39,6 +39,7 @@ jobs:
           npm run verify
           npm run verify:duel
           npm run verify:anticheat
+          npm run verify:server
 
       - name: Build
         run: npm run build

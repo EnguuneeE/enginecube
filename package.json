@@ -9,11 +9,14 @@
     "preview": "vite preview",
     "verify": "npx tsx scripts/verify-engine.ts",
     "verify:duel": "npx tsx scripts/verify-duel.ts",
-    "verify:anticheat": "npx tsx scripts/verify-anticheat.ts"
+    "verify:anticheat": "npx tsx scripts/verify-anticheat.ts",
+    "server": "node server/server.mjs",
+    "verify:server": "node scripts/verify-server.mjs"
   },
   "dependencies": {
     "react": "19.0.0",
-    "react-dom": "19.0.0"
+    "react-dom": "19.0.0",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/react": "19.0.0",
