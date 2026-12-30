@@ -45,8 +45,6 @@ export interface DuelMatchRecord {
 export interface Difficulty {
   id: DifficultyId;
   label: string;
-  persona: string;
-  title: string;
   /** Opponent average target as a multiple of the baseline (your pace). */
   multiplier: number;
   /** Standard deviation of the per-solve factor, as a fraction of the mean. */
@@ -57,36 +55,28 @@ export interface Difficulty {
 export const DIFFICULTIES: Difficulty[] = [
   {
     id: 'club',
-    label: 'Club',
-    persona: 'Nova',
-    title: 'Club Cuber',
+    label: 'Level 1',
     multiplier: 1.35,
     variance: 0.16,
     dnfChance: 0.04,
   },
   {
     id: 'contender',
-    label: 'Contender',
-    persona: 'Riley',
-    title: 'Contender',
+    label: 'Level 2',
     multiplier: 1.1,
     variance: 0.13,
     dnfChance: 0.03,
   },
   {
     id: 'pro',
-    label: 'Pro',
-    persona: 'Alex',
-    title: 'Pro',
+    label: 'Level 3',
     multiplier: 0.88,
     variance: 0.11,
     dnfChance: 0.02,
   },
   {
     id: 'champion',
-    label: 'Champion',
-    persona: 'Vince',
-    title: 'Champion',
+    label: 'Level 4',
     multiplier: 0.72,
     variance: 0.09,
     dnfChance: 0.01,

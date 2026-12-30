@@ -233,6 +233,14 @@ export function MethodTrainerView({
     }
   }, []);
 
+  const startDrillTimer = useCallback(() => {
+    drillStartRef.current = performance.now();
+    setDrillElapsedMs(0);
+    setDrillTimerState('running');
+    stopDrillRaf();
+    drillRafRef.current = requestAnimationFrame(drillLoop);
+  }, [drillLoop]);
+
   const stopDrillTimer = useCallback(() => {
     const ms = Math.max(10, Math.round(performance.now() - drillStartRef.current));
     stopDrillRaf();
@@ -280,11 +288,7 @@ export function MethodTrainerView({
           return;
         }
         if (drillStateRef.current === 'ready') {
-          drillStartRef.current = performance.now();
-          setDrillElapsedMs(0);
-          setDrillTimerState('running');
-          stopDrillRaf();
-          drillRafRef.current = requestAnimationFrame(drillLoop);
+          startDrillTimer();
         }
       }
     };
@@ -295,7 +299,7 @@ export function MethodTrainerView({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [advanceDrill, drillLoop, inspectCaseId, mode, stopDrillTimer]);
+  }, [advanceDrill, startDrillTimer, inspectCaseId, mode, stopDrillTimer]);
 
   useEffect(() => () => stopDrillRaf(), []);
 
@@ -598,7 +602,22 @@ export function MethodTrainerView({
                 >
                   {formatTime(drillElapsedMs, 2)}
                 </div>
-                <div className="timer-keyhint mono">SPACE · Start/Stop &nbsp;·&nbsp; R · Reveal &nbsp;·&nbsp; N · Next</div>
+                <button
+                  className="btn-sm primary"
+                  onClick={() => {
+                    if (drillTimerState === 'running') stopDrillTimer();
+                    else startDrillTimer();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.code === 'Space') e.stopPropagation();
+                  }}
+                  onKeyUp={(e) => {
+                    if (e.code === 'Space') e.stopPropagation();
+                  }}
+                >
+                  {drillTimerState === 'running' ? 'Stop timer' : 'Start timer'}
+                </button>
+                <div className="timer-keyhint keyboard-hint mono">SPACE · Start/Stop &nbsp;·&nbsp; R · Reveal &nbsp;·&nbsp; N · Next</div>
               </div>
             </div>
 

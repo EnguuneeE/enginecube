@@ -46,12 +46,12 @@ function solve(timeMs: number, penalty: SolveRecord['penalty'] = 'OK', puzzle = 
   };
 }
 
-// 1. Difficulty ordering: higher difficulties target lower times, personas unique.
+// 1. Difficulty ordering: higher levels target lower times.
 const mults = DIFFICULTIES.map((d) => d.multiplier);
 for (let i = 1; i < mults.length; i++) {
   check(mults[i] < mults[i - 1], `difficulty multipliers must strictly decrease (${mults.join(',')})`);
 }
-check(new Set(DIFFICULTIES.map((d) => d.persona)).size === DIFFICULTIES.length, 'personas must be unique');
+check(DIFFICULTIES.map((d) => d.label).join(',') === 'Level 1,Level 2,Level 3,Level 4', 'bot levels must be numbered in order');
 
 // 2. Sampling: mean tracks baseline * multiplier, times stay in sane bounds, DNFs occur rarely.
 {
@@ -124,7 +124,7 @@ check(effectiveDuelMs(5000, '+2') === 7000, '+2 adds 2000ms');
     id: 'm1',
     mode: 'ai',
     playerName: 'You',
-    opponentName: 'Riley · Contender',
+    opponentName: 'Level 2',
     puzzle: '3x3',
     winsNeeded: 2,
     rounds: rounds2,

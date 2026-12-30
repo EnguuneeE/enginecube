@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import sirv from 'sirv';
 import { WebSocketServer } from 'ws';
 
 /**
@@ -24,6 +26,13 @@ const ROOM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const MAX_PAYLOAD = 512 * 1024;
 const RATE_WINDOW_MS = 10000;
 const RATE_MAX_MESSAGES = 600;
+const APP_DIRECTORY = fileURLToPath(new URL('../dist/', import.meta.url));
+const APP_ENTRY = new URL('../dist/index.html', import.meta.url);
+
+function notFound(_req, res) {
+  res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end('not found');
+}
 
 function sha256Hex(input) {
   return createHash('sha256').update(input, 'utf8').digest('hex');
@@ -103,15 +112,29 @@ function cleanName(name) {
 
 export async function startServer(port = Number(process.env.PORT) || 8787) {
   const rooms = new Map();
+  const hasApp = existsSync(APP_ENTRY);
+  if (!hasApp && process.env.VITE_SAME_ORIGIN_RELAY === 'true') {
+    throw new Error('The production app is missing. Run npm run build before starting the server.');
+  }
+  const serveApp = hasApp ? sirv(APP_DIRECTORY, {
+    etag: true,
+    maxAge: 0,
+    onNoMatch: notFound,
+    setHeaders(res, pathname) {
+      if (pathname.startsWith('/assets/')) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      }
+    },
+  }) : notFound;
 
   const httpServer = createHttpServer((req, res) => {
     if (req.url === '/health' && req.method === 'GET') {
-      res.writeHead(200, { 'content-type': 'application/json' });
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(JSON.stringify({ ok: true, rooms: rooms.size }));
       return;
     }
-    res.writeHead(404, { 'content-type': 'text/plain' });
-    res.end('not found');
+    if (req.method === 'GET' || req.method === 'HEAD') return serveApp(req, res);
+    notFound(req, res);
   });
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
@@ -315,7 +338,13 @@ export async function startServer(port = Number(process.env.PORT) || 8787) {
   }, 30000);
   heartbeat.unref?.();
 
-  await new Promise((resolve) => httpServer.listen(port, resolve));
+  await new Promise((resolve, reject) => {
+    httpServer.once('error', reject);
+    httpServer.listen(port, '0.0.0.0', () => {
+      httpServer.off('error', reject);
+      resolve();
+    });
+  });
   const actualPort = httpServer.address().port;
 
   return {
@@ -334,8 +363,7 @@ export async function startServer(port = Number(process.env.PORT) || 8787) {
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
-  const port = Number(process.env.PORT) || 8787;
-  startServer(port).then(({ port: actual }) => {
-    console.log(`EngineCube duel server listening on port ${actual}`);
-  });
+  const server = await startServer();
+  console.log(`EngineCube listening on port ${server.port}`);
+  process.once('SIGTERM', () => void server.close());
 }

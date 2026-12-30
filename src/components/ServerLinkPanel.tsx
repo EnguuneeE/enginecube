@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { ServerConnectionApi } from '../net/serverPeer';
+import { readRoomInvite, roomInviteLink } from '../net/roomInvite';
+import { RoomRequest, ServerConnectionApi } from '../net/serverPeer';
 
 interface ServerLinkPanelProps {
   conn: ServerConnectionApi;
@@ -10,171 +11,148 @@ interface ServerLinkPanelProps {
 }
 
 const SERVER_URL_KEY = 'enginecube.serverUrl';
+const SAME_ORIGIN_RELAY = import.meta.env.VITE_SAME_ORIGIN_RELAY === 'true'
+  ? window.location.origin
+  : '';
 
-function initialServerUrl(): string {
+function defaultRelayUrl(): string {
   try {
-    return (
-      window.localStorage.getItem(SERVER_URL_KEY) ??
-      (import.meta.env.VITE_SERVER_URL as string | undefined) ??
-      ''
-    );
+    const saved = localStorage.getItem(SERVER_URL_KEY)?.trim();
+    if (saved) return saved;
   } catch {
-    return '';
+    // A configured relay still works when browser storage is unavailable.
   }
-}
-
-function initialRoomFromHash(): string {
-  try {
-    const match = window.location.hash.match(/room=([A-Za-z0-9]+)/i);
-    return match ? match[1].toUpperCase() : '';
-  } catch {
-    return '';
-  }
+  return import.meta.env.VITE_SERVER_URL?.trim() ||
+    SAME_ORIGIN_RELAY ||
+    (import.meta.env.DEV ? `http://${window.location.hostname}:8787` : '');
 }
 
 export function ServerLinkPanel({ conn, localName, peerName, onStartAsHost, onLeave }: ServerLinkPanelProps) {
-  const [url, setUrl] = useState(initialServerUrl);
-  const [joinCode, setJoinCode] = useState(initialRoomFromHash);
-  const [copied, setCopied] = useState(false);
+  const [invite] = useState(readRoomInvite);
+  const [url, setUrl] = useState(() => invite?.server || defaultRelayUrl());
+  const [joinCode, setJoinCode] = useState(invite?.code ?? '');
+  const [showRelay, setShowRelay] = useState(!url || Boolean(invite?.server));
+  const [copyStatus, setCopyStatus] = useState('');
+  const connecting = conn.status === 'connecting';
+  const inRoom = conn.status === 'waiting' || conn.isConnected;
+  const shareLink = inRoom && conn.role === 'host' ? roomInviteLink(conn.roomCode, conn.relayUrl) : '';
+  const canJoin = Boolean(url.trim()) && /^[A-Z0-9]{6}$/.test(joinCode);
 
-  const handleConnect = () => {
-    try {
-      window.localStorage.setItem(SERVER_URL_KEY, url.trim());
-    } catch {
-      // ignore storage failures
+  const requestRoom = (request: RoomRequest) => {
+    setCopyStatus('');
+    if (!invite) {
+      try {
+        localStorage.setItem(SERVER_URL_KEY, url.trim());
+      } catch {
+        // Joining does not depend on browser storage.
+      }
     }
-    conn.connect(url);
+    conn.enterRoom(url, request);
   };
 
-  const copyInviteLink = () => {
-    const link = `${window.location.origin}${window.location.pathname}#room=${conn.roomCode}`;
-    void navigator.clipboard.writeText(link);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
+  const copyInvite = async () => {
+    try {
+      await navigator.clipboard.writeText(shareLink);
+      setCopyStatus('Invite link copied.');
+    } catch {
+      setCopyStatus('Select the invite link and copy it manually.');
+    }
   };
-
-  const statusLabel =
-    conn.status === 'connected'
-      ? `Connected${peerName ? ` to ${peerName}` : ''}`
-      : conn.status === 'connecting'
-        ? 'Connecting…'
-        : conn.status === 'lobby'
-          ? 'Connected to server'
-          : conn.status === 'waiting'
-            ? 'In room — waiting for opponent'
-            : conn.status === 'error'
-              ? 'Connection error'
-              : 'Not connected';
 
   return (
     <section className="online-panel" aria-label="Server room connection">
       <div className="camera-head">
         <span className="detail-label">Server room</span>
-        <span className="pill-tag mono">
-          <span className={`cam-dot ${conn.isConnected ? 'on' : ''}`} aria-hidden="true" />
-          {statusLabel}
+        <span className="pill-tag mono" role="status">
+          {conn.isConnected
+            ? `Connected${peerName ? ` to ${peerName}` : ''}`
+            : conn.status === 'waiting' ? 'Waiting for opponent'
+              : connecting ? 'Connecting…' : 'Not connected'}
         </span>
       </div>
 
-      {conn.error && <p className="online-error">{conn.error}</p>}
+      {conn.error && <p className="online-error" role="alert">{conn.error}</p>}
 
-      {!conn.isSocketOpen && (
+      {!inRoom && (
         <>
-          <p className="muted duel-hint">
-            Connect to the duel relay server (deploy <code>server/server.mjs</code> — see
-            render.yaml). The server enforces scramble commitments and commit–reveal timing for
-            both players.
-          </p>
-          <div className="duel-field">
-            <span className="detail-label">Server URL</span>
-            <input
-              className="input mono"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="wss://your-server.example.com or https://…"
-              autoComplete="off"
-            />
-          </div>
-          <button
-            className="btn-sm primary"
-            disabled={conn.status === 'connecting' || url.trim().length < 8}
-            onClick={handleConnect}
-          >
-            Connect to server
-          </button>
-        </>
-      )}
-
-      {conn.status === 'lobby' && (
-        <>
-          <div className="row-gap-xs">
-            <button className="btn-sm primary" onClick={() => conn.createRoom(localName)}>
-              Create room
-            </button>
-            <button className="btn-sm danger-btn" onClick={() => conn.disconnect()}>
-              Disconnect
-            </button>
-          </div>
-          <div className="duel-field">
-            <span className="detail-label">…or join a room code</span>
-            <div className="row-gap-xs">
+          <details className="duel-field" open={showRelay} onToggle={(e) => setShowRelay(e.currentTarget.open)}>
+            <summary>Relay server</summary>
+            <label className="duel-field mt-xs">
+              <span className="detail-label">Relay URL</span>
               <input
-                className="input mono room-code-input"
-                value={joinCode}
-                maxLength={6}
-                onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                placeholder="ABC123"
-                aria-label="Room code"
+                className="input mono"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="https://your-duel-relay.example.com"
+                inputMode="url"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                disabled={connecting}
               />
-              <button
-                className="btn-sm"
-                disabled={joinCode.trim().length < 4}
-                onClick={() => conn.joinRoom(joinCode, localName)}
-              >
-                Join room
-              </button>
-            </div>
-          </div>
+            </label>
+          </details>
+          {connecting ? (
+            <button className="btn-sm" onClick={conn.disconnect}>Cancel</button>
+          ) : (
+            <>
+              {!invite && (
+                <button
+                  className="btn-sm primary"
+                  disabled={!url.trim()}
+                  onClick={() => requestRoom({ kind: 'create', name: localName })}
+                >
+                  Create room
+                </button>
+              )}
+              <form className="duel-field" onSubmit={(e) => {
+                e.preventDefault();
+                if (canJoin) requestRoom({ kind: 'join', name: localName, roomCode: joinCode });
+              }}>
+                <label className="detail-label" htmlFor="duel-room-code">Room code</label>
+                <div className="row-gap-xs room-actions">
+                  <input
+                    id="duel-room-code"
+                    className="input mono room-code-input"
+                    value={joinCode}
+                    onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))}
+                    placeholder="ABC123"
+                    autoCapitalize="characters"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <button className={`btn-sm${invite ? ' primary' : ''}`} disabled={!canJoin}>Join room</button>
+                </div>
+              </form>
+            </>
+          )}
         </>
       )}
 
-      {conn.status === 'waiting' && (
+      {conn.status === 'waiting' && shareLink && (
         <>
           <div className="room-code-display mono">{conn.roomCode}</div>
-          <p className="muted duel-hint">
-            Share this code (or the invite link) with your opponent. They open EngineCube →
-            Duels → Online → Server room, enter the same server URL, and join this code.
-          </p>
-          <div className="row-gap-xs">
-            <button className="btn-sm" onClick={copyInviteLink}>
-              {copied ? 'Copied' : 'Copy invite link'}
-            </button>
-            <button className="btn-sm danger-btn" onClick={() => conn.disconnect()}>
-              Leave
-            </button>
+          <label className="duel-field">
+            <span className="detail-label">Invite link</span>
+            <input className="input mono" readOnly value={shareLink} onFocus={(e) => e.target.select()} />
+          </label>
+          <div className="row-gap-xs room-actions">
+            <button className="btn-sm primary" onClick={() => void copyInvite()}>Copy invite link</button>
+            <button className="btn-sm danger-btn" onClick={onLeave}>Leave room</button>
           </div>
+          {copyStatus && <span role="status" className="muted">{copyStatus}</span>}
         </>
       )}
 
       {conn.isConnected && (
         <div className="online-connected">
-          <p className="muted duel-hint">
-            Linked through the server (room {conn.roomCode}). The host picks the puzzle/format
-            and starts; scrambles and time commitments are verified by the server before either
-            side can reveal.
-          </p>
-          <div className="row-gap-xs">
-            {conn.role === 'host' && (
-              <button className="btn-sm primary" onClick={onStartAsHost}>
-                Start match (you host)
-              </button>
-            )}
-            {conn.role === 'guest' && (
+          <div className="row-gap-xs room-actions">
+            {conn.role === 'host' ? (
+              <button className="btn-sm primary" onClick={onStartAsHost}>Start match (you host)</button>
+            ) : (
               <span className="pill-tag">Waiting for the host to start…</span>
             )}
-            <button className="btn-sm danger-btn" onClick={onLeave}>
-              Disconnect
-            </button>
+            <button className="btn-sm danger-btn" onClick={onLeave}>Disconnect</button>
           </div>
         </div>
       )}

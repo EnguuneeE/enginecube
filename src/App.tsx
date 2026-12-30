@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { DuelMatchRecord } from './engine/duel';
 import { PuzzleId } from './engine/scramble';
 import { Penalty, SolveRecord } from './engine/stats';
@@ -6,6 +6,7 @@ import { DuelView } from './components/DuelView';
 import { MethodTrainerView } from './components/MethodTrainerView';
 import { ScrambleView } from './components/ScrambleView';
 import { TimerView } from './components/TimerView';
+import { readRoomInvite } from './net/roomInvite';
 import {
   AppSettings,
   CaseStatus,
@@ -17,11 +18,49 @@ import {
 } from './utils/storage';
 
 type Tab = 'timer' | 'methods' | 'scrambles' | 'duel';
+const WELCOME_KEY = 'enginecube.welcomeSeen';
+const GUIDE_STEPS: { tab: Tab; tabLabel: string; title: string; description: string }[] = [
+  {
+    tab: 'timer',
+    tabLabel: 'Timer',
+    title: 'Time a solve',
+    description: 'Choose a puzzle and apply the scramble. Hold Space or press the timer pad until the numbers turn green, then release. Press any key or tap the pad to stop. Your time appears in History.',
+  },
+  {
+    tab: 'methods',
+    tabLabel: 'Methods',
+    title: 'Practice an algorithm',
+    description: 'Open Methods and choose a method and case. Select Drill, then use Start timer and Stop timer to record an attempt. Use Reveal to check the algorithm and Next case to keep practicing.',
+  },
+  {
+    tab: 'scrambles',
+    tabLabel: 'Scrambles',
+    title: 'Generate scrambles',
+    description: 'Open Scrambles, pick a puzzle and count, then select Generate. Use Time beside a scramble to send it to the timer.',
+  },
+  {
+    tab: 'duel',
+    tabLabel: 'Duels',
+    title: 'Race in Duels',
+    description: 'Choose a computer opponent from Level 1 to Level 4, or select Online to race a friend. Create a room, share the invite link, and start the match once your friend joins.',
+  },
+];
 
 export function App() {
   const [state, setState] = useState<StoredState>(() => loadState());
-  const [tab, setTab] = useState<Tab>('timer');
+  const [tab, setTab] = useState<Tab>(() => readRoomInvite() ? 'duel' : 'timer');
   const [focusMode, setFocusMode] = useState(false);
+  const welcomeRef = useRef<HTMLDialogElement>(null);
+  const [guideStep, setGuideStep] = useState(0);
+  const [showWelcome, setShowWelcome] = useState(() => {
+    if (readRoomInvite()) return false;
+    try {
+      return localStorage.getItem(WELCOME_KEY) !== 'true';
+    } catch {
+      return true;
+    }
+  });
+  const guide = GUIDE_STEPS[guideStep];
   const [externalScramble, setExternalScramble] = useState<{
     puzzle: PuzzleId;
     scramble: string;
@@ -35,6 +74,20 @@ export function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', state.settings.theme);
   }, [state.settings.theme]);
+
+  useEffect(() => {
+    const dialog = welcomeRef.current;
+    if (showWelcome && dialog && !dialog.open) dialog.showModal();
+  }, [showWelcome]);
+
+  const dismissWelcome = () => {
+    setShowWelcome(false);
+    try {
+      localStorage.setItem(WELCOME_KEY, 'true');
+    } catch {
+      // The welcome stays dismissed for the current visit.
+    }
+  };
 
   const activeSession =
     state.sessions.find((s) => s.id === state.activeSessionId) ?? state.sessions[0];
@@ -267,8 +320,56 @@ export function App() {
 
   return (
     <div className="app-shell">
+      {showWelcome && (
+        <dialog
+          ref={welcomeRef}
+          className="modal-panel compact-modal welcome-dialog"
+          aria-labelledby="welcome-title"
+          aria-describedby="welcome-description"
+          onClose={dismissWelcome}
+          onKeyDown={(e) => e.stopPropagation()}
+          onKeyUp={(e) => e.stopPropagation()}
+        >
+          <h2 id="welcome-title">Welcome to EngineCube</h2>
+          <div id="welcome-description" className="welcome-step" aria-live="polite" aria-atomic="true">
+            <span className="muted">Step {guideStep + 1} of {GUIDE_STEPS.length}</span>
+            <h3>{guide.title}</h3>
+            <p className="muted">{guide.description}</p>
+          </div>
+          <div className="welcome-actions">
+            <button className="btn-sm" onClick={() => welcomeRef.current?.close()}>Skip guide</button>
+            <button className="btn-sm" onClick={() => {
+              setTab(guide.tab);
+              welcomeRef.current?.close();
+            }}>
+              Open {guide.tabLabel}
+            </button>
+            {guideStep > 0 && (
+              <button className="btn-sm" onClick={() => setGuideStep(guideStep - 1)}>Back</button>
+            )}
+            <button
+              className="btn-sm primary"
+              onClick={() => {
+                if (guideStep === GUIDE_STEPS.length - 1) welcomeRef.current?.close();
+                else setGuideStep(guideStep + 1);
+              }}
+            >
+              {guideStep === GUIDE_STEPS.length - 1 ? 'Finish' : 'Next'}
+            </button>
+          </div>
+        </dialog>
+      )}
       <header className="topbar">
-        <div className="brand">
+        <button
+          type="button"
+          className="brand"
+          aria-label="EngineCube quick guide"
+          title="Open quick guide"
+          onClick={() => {
+            setGuideStep(0);
+            setShowWelcome(true);
+          }}
+        >
           <svg className="brand-mark" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
             <rect x="2" y="2" width="9" height="9" rx="2" fill="#2ec27e" />
             <rect x="13" y="2" width="9" height="9" rx="2" fill="#f6d32d" />
@@ -276,7 +377,7 @@ export function App() {
             <rect x="13" y="13" width="9" height="9" rx="2" fill="#e6edf3" opacity="0.9" />
           </svg>
           <span>EngineCube</span>
-        </div>
+        </button>
 
         <nav className="main-nav" aria-label="Primary">
           <button className={tab === 'timer' ? 'active' : ''} onClick={() => setTab('timer')}>

@@ -44,14 +44,15 @@ function waitForIceComplete(pc: RTCPeerConnection, timeoutMs = 5000): Promise<vo
   if (pc.iceGatheringState === 'complete') return Promise.resolve();
   return new Promise((resolve) => {
     const done = () => {
+      window.clearTimeout(timeout);
       pc.removeEventListener('icegatheringstatechange', check);
       resolve();
     };
     const check = () => {
       if (pc.iceGatheringState === 'complete') done();
     };
+    const timeout = window.setTimeout(done, timeoutMs);
     pc.addEventListener('icegatheringstatechange', check);
-    window.setTimeout(done, timeoutMs);
   });
 }
 
@@ -112,19 +113,28 @@ export function usePeerConnection(handlers: PeerHandlers) {
   );
 
   const teardown = useCallback(() => {
-    try {
-      channelRef.current?.close();
-    } catch {
-      // ignore
-    }
-    try {
-      pcRef.current?.close();
-    } catch {
-      // ignore
-    }
+    const channel = channelRef.current;
+    const pc = pcRef.current;
     channelRef.current = null;
     pcRef.current = null;
     wasOpenRef.current = false;
+    if (channel) {
+      channel.onopen = null;
+      channel.onclose = null;
+      channel.onmessage = null;
+      channel.onerror = null;
+    }
+    if (pc) pc.ondatachannel = null;
+    try {
+      channel?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      pc?.close();
+    } catch {
+      // ignore
+    }
   }, []);
 
   useEffect(() => teardown, [teardown]);
@@ -146,20 +156,24 @@ export function usePeerConnection(handlers: PeerHandlers) {
       fail('WebRTC is not supported in this browser.');
       return;
     }
+    let pc: RTCPeerConnection | undefined;
     try {
       setStatus('preparing');
       setError(null);
       setRole('host');
-      const pc = createPeerConnection();
+      setLocalCode('');
+      pc = createPeerConnection();
       const channel = pc.createDataChannel('enginecube-duel');
       attachChannel(channel);
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       await waitForIceComplete(pc);
+      if (pcRef.current !== pc) return;
       if (!pc.localDescription) throw new Error('Could not create an invite code.');
       setLocalCode(encodeDescription(pc.localDescription));
       setStatus('waiting');
     } catch (err) {
+      if (pc && pcRef.current !== pc) return;
       fail(err instanceof Error ? err.message : 'Could not create an invite code.');
     }
   }, [attachChannel, createPeerConnection, fail]);
@@ -170,24 +184,32 @@ export function usePeerConnection(handlers: PeerHandlers) {
         fail('WebRTC is not supported in this browser.');
         return;
       }
+      let pc: RTCPeerConnection | undefined;
       try {
         setStatus('preparing');
         setError(null);
         setRole('guest');
-        const pc = createPeerConnection();
-        pc.ondatachannel = (ev) => attachChannel(ev.channel);
+        setLocalCode('');
+        pc = createPeerConnection();
+        pc.ondatachannel = (ev) => {
+          if (pcRef.current === pc) attachChannel(ev.channel);
+        };
         await pc.setRemoteDescription(decodeDescription(remoteCode, 'offer'));
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         await waitForIceComplete(pc);
+        if (pcRef.current !== pc) return;
         if (!pc.localDescription) throw new Error('Could not create a reply code.');
         setLocalCode(encodeDescription(pc.localDescription));
         setStatus('waiting');
       } catch (err) {
+        if (pc && pcRef.current !== pc) return;
+        teardown();
+        setRole(null);
         fail(err instanceof Error ? `Invalid invite code. ${err.message}` : 'Invalid invite code.');
       }
     },
-    [attachChannel, createPeerConnection, fail]
+    [attachChannel, createPeerConnection, fail, teardown]
   );
 
   const completeFromAnswer = useCallback(
@@ -201,8 +223,9 @@ export function usePeerConnection(handlers: PeerHandlers) {
         setStatus('preparing');
         setError(null);
         await pc.setRemoteDescription(decodeDescription(remoteCode, 'answer'));
-        setStatus('waiting');
+        if (pcRef.current === pc) setStatus((current) => current === 'connected' ? current : 'waiting');
       } catch (err) {
+        if (pcRef.current !== pc) return;
         fail(err instanceof Error ? `Invalid reply code. ${err.message}` : 'Invalid reply code.');
       }
     },

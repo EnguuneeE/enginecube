@@ -132,6 +132,9 @@ body {
   display: flex;
   flex-direction: column;
   height: 100%;
+  height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    env(safe-area-inset-bottom) env(safe-area-inset-left);
   overflow: hidden;
 }
 
@@ -154,6 +157,11 @@ body {
   font-weight: 700;
   font-size: 13.5px;
   letter-spacing: 0.01em;
+  justify-self: start;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
 }
 
 .brand-mark {
@@ -678,6 +686,25 @@ body {
   padding: 24px;
   user-select: none;
   touch-action: none;
+  -webkit-touch-callout: none;
+}
+
+.timer-pad.manual-pad {
+  touch-action: auto;
+}
+
+.touch-hint {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .keyboard-hint {
+    display: none;
+  }
+
+  .touch-hint {
+    display: inline;
+  }
 }
 
 .timer-readout-group {
@@ -1435,6 +1462,47 @@ body {
   width: min(460px, 100%);
 }
 
+.modal-panel.welcome-dialog {
+  width: min(460px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 24px;
+  color: var(--text);
+}
+
+.welcome-dialog:not([open]) {
+  display: none;
+}
+
+.welcome-dialog::backdrop {
+  background: rgba(5, 7, 10, 0.7);
+  backdrop-filter: blur(4px);
+}
+
+.welcome-dialog h2,
+.welcome-dialog p {
+  margin: 0;
+}
+
+.welcome-dialog p {
+  line-height: 1.5;
+}
+
+.welcome-step {
+  display: grid;
+  gap: 6px;
+}
+
+.welcome-step h3 {
+  margin: 0;
+}
+
+.welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
 .modal-head {
   display: flex;
   align-items: center;
@@ -1714,7 +1782,7 @@ body {
 
 .duel-form-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
 
@@ -2114,9 +2182,13 @@ body {
 
 @media (max-width: 900px) {
   .duel-layout {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto auto;
+    display: flex;
+    flex-direction: column;
     overflow-y: auto;
+  }
+  .duel-main,
+  .duel-side {
+    flex: 0 0 auto;
   }
   .duel-main {
     overflow: visible;
@@ -2383,6 +2455,26 @@ body {
   gap: 10px;
 }
 
+.room-code-display {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 0.35em;
+  text-align: center;
+  padding: 10px 0 2px;
+  color: var(--accent);
+}
+
+.room-code-input {
+  width: 140px;
+  text-transform: uppercase;
+  letter-spacing: 0.15em;
+  font-weight: 600;
+}
+
+.room-actions {
+  flex-wrap: wrap;
+}
+
 .countdown-digits {
   font-size: clamp(56px, 10vw, 96px);
   font-weight: 700;
@@ -2400,73 +2492,126 @@ body {
   margin: 0;
 }
 
-/* =========================================================
-   MOBILE OPTIMIZATION
-   ========================================================= */
+/* Compact layouts */
 @media (max-width: 900px) {
   .topbar {
-    padding-left: max(10px, env(safe-area-inset-left));
-    padding-right: max(10px, env(safe-area-inset-right));
+    grid-template-columns: auto 1fr;
+    height: auto;
+    gap: 6px 12px;
+    padding: 6px 12px 8px;
   }
 
   .main-nav {
-    max-width: 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .main-nav::-webkit-scrollbar {
-    display: none;
+    grid-area: 2 / 1 / 3 / -1;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
   .main-nav button {
-    flex-shrink: 0;
-    padding: 7px 11px;
-    min-height: 36px;
+    min-height: 44px;
+    padding: 4px;
   }
 
-  /* Larger touch targets */
   .btn-sm,
+  .btn-pen,
   .btn-top,
-  .btn-pen {
-    min-height: 40px;
-  }
-
-  .seg-group button {
-    min-height: 38px;
-    padding: 6px 12px;
+  .seg-group button,
+  .btn-icon,
+  .btn-icon-sm,
+  .method-tab,
+  .subset-tab,
+  .group-chip,
+  .step-chip.timer-link {
+    min-height: 44px;
   }
 
   .btn-icon,
   .btn-icon-sm {
-    min-width: 40px;
-    min-height: 40px;
+    min-width: 44px;
   }
 
-  /* 16px inputs prevent iOS Safari auto-zoom on focus */
+  .btn-top,
+  .seg-group button {
+    padding-inline: 8px;
+  }
+
+  input:not([type='checkbox']):not([type='range']),
+  select,
+  textarea {
+    font-size: 16px;
+    max-width: 100%;
+  }
+
   .input,
   .select-sm,
-  .select-full,
-  textarea.input,
-  .duel-code-input {
-    font-size: 16px;
-    min-height: 42px;
+  .select-full {
+    min-height: 44px;
+  }
+
+  .timer-layout {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .timer-sidebar {
+    order: 2;
+    flex-shrink: 0;
+    border-right: none;
+    border-top: 1px solid var(--border);
+    overflow: visible;
+  }
+
+  .history-scroll {
+    max-height: min(45dvh, 24rem);
+  }
+
+  .timer-stage {
+    order: 1;
+    flex: 1 0 auto;
+    min-height: 100%;
   }
 
   .scramble-bar {
     padding: 12px 14px 10px;
   }
 
-  .scramble-controls-row {
-    gap: 8px;
+  .scramble-controls-row .row-gap-xs,
+  .stage-bottom-strip,
+  .inline-ao {
+    flex-wrap: wrap;
   }
 
   .timer-pad {
+    min-height: 160px;
     padding: 16px 12px;
   }
 
+  .stage-bottom-strip {
+    position: static;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px 12px;
+    pointer-events: auto;
+  }
+
+  .net-preview-card svg {
+    display: block;
+    width: 120px;
+    height: auto;
+  }
+
+  .duel-pad {
+    min-height: 220px;
+  }
+
+  .timer-keyhint {
+    text-align: center;
+  }
+
   .timer-digits {
-    font-size: clamp(46px, 15vw, 132px);
+    font-size: clamp(40px, 12vw, 132px);
   }
 
   .camera-panel {
@@ -2487,8 +2632,60 @@ body {
     min-height: 32px;
   }
 
+  .trainer-layout {
+    padding: 12px 12px 20px;
+  }
+
+  .drill-layout,
+  .modal-body-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .drill-layout {
+    flex: 0 0 auto;
+  }
+
+  .drill-main {
+    padding: 14px;
+  }
+
+  .drill-center {
+    gap: 16px;
+  }
+
+  .drill-digits {
+    font-size: clamp(40px, 13vw, 68px);
+  }
+
+  .scramble-gen-layout {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .scramble-gen-main,
+  .scramble-gen-side {
+    flex: 0 0 auto;
+  }
+
+  .scramble-gen-main {
+    padding: 12px;
+    overflow: visible;
+  }
+
+  .gen-list,
+  .scramble-gen-side {
+    overflow: visible;
+  }
+
+  .scramble-gen-side {
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+
   .duel-main {
     padding: 12px 12px 20px;
+    min-width: 0;
   }
 
   .duel-card {
@@ -2503,45 +2700,36 @@ body {
     font-size: 14px;
   }
 
-.room-code-display {
-  font-size: 30px;
-  font-weight: 700;
-  letter-spacing: 0.35em;
-  text-align: center;
-  padding: 10px 0 2px;
-  color: var(--accent);
-}
-
-.room-code-input {
-  width: 140px;
-  text-transform: uppercase;
-  letter-spacing: 0.15em;
-  font-weight: 600;
-}
-
-.countdown-digits {
-    font-size: clamp(52px, 18vw, 96px);
-  }
-
   .modal-backdrop {
-    padding: 10px;
+    padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
   }
 
   .modal-panel {
     padding: 16px;
-    max-height: 94vh;
-  }
-
-  .manual-input {
-    width: min(280px, 62vw);
+    max-height: 100%;
   }
 }
 
 @media (max-width: 560px) {
-  /* Drop the ao5 column in solve history to keep rows readable */
+  .brand {
+    gap: 5px;
+    font-size: 12px;
+  }
+
+  .topbar {
+    gap: 6px;
+    padding-inline: 8px;
+  }
+
+  .topbar-right {
+    gap: 4px;
+  }
+
   .history-head,
   .history-row {
-    grid-template-columns: 58px 1fr 74px;
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+    gap: 6px;
   }
 
   .history-head span:nth-child(3),
@@ -2549,73 +2737,115 @@ body {
     display: none;
   }
 
-  .inline-ao {
-    gap: 12px;
-    flex-wrap: wrap;
+  .micro-btn {
+    min-width: 40px;
+    min-height: 44px;
+  }
+
+  .session-actions .btn-link {
+    min-height: 44px;
+  }
+
+  .stage-bottom-strip,
+  .penalty-bar {
+    justify-content: center;
   }
 
   .penalty-bar {
     flex-wrap: wrap;
-    justify-content: center;
   }
 
-  .result-times {
-    grid-template-columns: 1fr;
+  .inline-ao {
+    gap: 10px;
   }
 
-  .brand {
-    gap: 0;
+  .case-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .case-card {
+    min-width: 0;
+    padding: 8px;
+  }
+
+  .case-card svg,
+  .preview-box svg {
+    max-width: 100%;
+    height: auto;
+  }
+
+  .case-foot {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .gen-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px;
+    padding: 10px;
+  }
+
+  .gen-row-actions {
+    grid-column: 2;
+  }
+
+  .gen-code {
+    grid-column: 2;
+  }
+
+  .gen-row:not(:has(.gen-idx)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .gen-row:not(:has(.gen-idx)) > * {
+    grid-column: 1;
+  }
+
+  .gen-code,
+  .scramble-text,
+  .setup-box,
+  .drill-alg-text {
+    overflow-wrap: anywhere;
+  }
+
+  .manual-input {
+    width: min(280px, 60vw);
   }
 }
 
-/* =========================================================
-   RESPONSIVE
-   ========================================================= */
-@media (max-width: 900px) {
+@media (560px < width <= 900px) and (max-height: 500px) {
   .topbar {
-    grid-template-columns: auto 1fr auto;
-    padding: 0 12px;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 8px;
+    padding: 4px 8px;
   }
-  .brand span {
-    display: none;
+
+  .main-nav {
+    grid-area: auto;
   }
-  .topbar-right .btn-top:not(:last-child) {
-    display: none;
+
+  .main-nav button {
+    padding-inline: 2px;
+    font-size: 11.5px;
   }
-  .timer-layout {
-    grid-template-columns: 1fr;
-    grid-template-rows: 1fr auto;
-    overflow-y: auto;
+
+  .brand {
+    gap: 5px;
+    font-size: 12px;
   }
-  .timer-sidebar {
-    order: 2;
-    border-right: none;
-    border-top: 1px solid var(--border);
-    max-height: 360px;
+
+  .scramble-bar {
+    gap: 6px;
+    padding-block: 6px;
   }
-  .timer-stage {
-    order: 1;
-    min-height: 460px;
+
+  .timer-pad {
+    min-height: 128px;
   }
-  .stage-bottom-strip {
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
-  }
-  .net-preview-card {
-    display: none;
-  }
-  .drill-layout,
-  .scramble-gen-layout,
-  .modal-body-grid {
-    grid-template-columns: 1fr;
-  }
-  .scramble-gen-layout {
-    overflow-y: auto;
-  }
-  .scramble-gen-side {
-    border-left: none;
-    border-top: 1px solid var(--border);
+
+  .duel-pad {
+    min-height: 160px;
   }
 }

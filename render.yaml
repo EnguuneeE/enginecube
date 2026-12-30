@@ -1,24 +1,16 @@
-# EngineCube duel relay server — deploy on Render (free plan works).
-#
-# One-click style setup:
-#   1. Push this repo to GitHub.
-#   2. In Render: New > Blueprint, select this repo. Render reads this file.
-#   3. After deploy, copy the service URL (e.g. https://enginecube-server.onrender.com)
-#      and enter it in EngineCube: Duels > Online > Server room.
-#      (Use wss:// + host + /ws — the app converts https:// URLs automatically.)
-#
-# The server reads $PORT (Render injects it) and serves GET /health.
-# Alternative hosts (Railway, Fly.io, any Node host) work the same way:
-#   build: npm ci --omit=dev
-#   start: node server/server.mjs
+# Create a Render Blueprint from this repository. Open the resulting web service URL to play.
 services:
   - type: web
     name: enginecube-server
     runtime: node
     plan: free
-    buildCommand: npm ci --omit=dev
-    startCommand: node server/server.mjs
+    buildCommand: npm ci --include=dev && npm run build && npm prune --omit=dev
+    startCommand: npm run server
     healthCheckPath: /health
     envVars:
+      - key: NODE_VERSION
+        value: 22.x
       - key: NODE_ENV
         value: production
+      - key: VITE_SAME_ORIGIN_RELAY
+        value: "true"

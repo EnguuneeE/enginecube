@@ -8,6 +8,7 @@ import { OnlineMessage } from './protocol';
  */
 export type ServerConnStatus = 'idle' | 'connecting' | 'lobby' | 'waiting' | 'connected' | 'error';
 export type ServerRole = 'host' | 'guest';
+export type RoomRequest = { kind: 'create'; name: string } | { kind: 'join'; name: string; roomCode: string };
 
 export interface ServerHandlers {
   onMessage: (msg: OnlineMessage) => void;
@@ -16,25 +17,28 @@ export interface ServerHandlers {
 }
 
 function normalizeServerUrl(input: string): string {
-  let url = input.trim();
-  if (url.startsWith('http://')) url = `ws://${url.slice('http://'.length)}`;
-  else if (url.startsWith('https://')) url = `wss://${url.slice('https://'.length)}`;
-  else if (!url.includes('://')) url = `wss://${url}`;
-  url = url.replace(/\/+$/, '');
-  if (!url.endsWith('/ws')) url = `${url}/ws`;
-  return url;
+  const value = input.trim();
+  const url = new URL(value.includes('://') ? value : `wss://${value}`);
+  if (url.protocol === 'http:') url.protocol = 'ws:';
+  if (url.protocol === 'https:') url.protocol = 'wss:';
+  if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error('Enter a valid HTTP or WebSocket relay URL.');
+  }
+  url.pathname = url.pathname.replace(/\/+$/, '');
+  if (!url.pathname.endsWith('/ws')) url.pathname = `${url.pathname.replace(/\/$/, '')}/ws`;
+  return url.href;
 }
 
 export function useServerConnection(handlers: ServerHandlers) {
   const wsRef = useRef<WebSocket | null>(null);
   const handlersRef = useRef(handlers);
-  const intentionalCloseRef = useRef(false);
   const wasConnectedRef = useRef(false);
 
   const [status, setStatus] = useState<ServerConnStatus>('idle');
   const [role, setRole] = useState<ServerRole | null>(null);
   const [roomCode, setRoomCode] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [relayUrl, setRelayUrl] = useState('');
 
   handlersRef.current = handlers;
   useEffect(() => {
@@ -47,33 +51,36 @@ export function useServerConnection(handlers: ServerHandlers) {
     wasConnectedRef.current = false;
   }, []);
 
-  const connect = useCallback(
-    (rawUrl: string) => {
-      const url = normalizeServerUrl(rawUrl);
-      try {
-        wsRef.current?.close();
-      } catch {
-        // ignore
-      }
-      intentionalCloseRef.current = false;
-      wasConnectedRef.current = false;
-      setStatus('connecting');
+  const enterRoom = useCallback(
+    (rawUrl: string, request: RoomRequest) => {
+      wsRef.current?.close();
+      wsRef.current = null;
       setError(null);
       resetRoomState();
       let ws: WebSocket;
       try {
+        const url = normalizeServerUrl(rawUrl);
         ws = new WebSocket(url);
+        setRelayUrl(url);
       } catch {
-        setError('Invalid server URL.');
+        setError('Enter a valid relay URL. Use a secure relay (wss://) for an HTTPS site.');
         setStatus('error');
         return;
       }
+      setStatus('connecting');
       wsRef.current = ws;
+      const timeout = window.setTimeout(() => {
+        if (wsRef.current !== ws) return;
+        wsRef.current = null;
+        ws.close();
+        setStatus('error');
+        setError('The relay took too long to respond. Try again.');
+      }, 45000);
       ws.onopen = () => {
-        setStatus((s) => (s === 'connecting' ? 'lobby' : s));
-        setError(null);
+        if (wsRef.current === ws) ws.send(JSON.stringify(request));
       };
       ws.onmessage = (ev) => {
+        if (wsRef.current !== ws) return;
         let env: { kind?: string; roomCode?: string; role?: string; message?: string; msg?: OnlineMessage };
         try {
           env = JSON.parse(String(ev.data));
@@ -82,11 +89,13 @@ export function useServerConnection(handlers: ServerHandlers) {
         }
         switch (env.kind) {
           case 'created':
+            window.clearTimeout(timeout);
             setRoomCode(env.roomCode ?? '');
             setRole('host');
             setStatus('waiting');
             return;
           case 'joined':
+            window.clearTimeout(timeout);
             setRoomCode(env.roomCode ?? '');
             setRole('guest');
             setStatus('waiting');
@@ -110,29 +119,23 @@ export function useServerConnection(handlers: ServerHandlers) {
             }
             return;
           case 'error':
+            window.clearTimeout(timeout);
+            setStatus((current) => current === 'connecting' ? 'lobby' : current);
             setError(typeof env.message === 'string' ? env.message : 'Server error.');
             return;
           default:
             return;
         }
       };
-      ws.onerror = () => {
-        setError('Could not connect to the duel server. Check the URL and that the server is deployed.');
-        setStatus((s) => (s === 'connected' ? s : 'error'));
-      };
       ws.onclose = () => {
-        if (intentionalCloseRef.current) {
-          setStatus('idle');
-          resetRoomState();
-          return;
-        }
-        if (wasConnectedRef.current) {
-          wasConnectedRef.current = false;
-          handlersRef.current.onDisconnect();
-        }
-        if (wsRef.current === ws) {
-          setStatus((s) => (s === 'connected' ? s : 'error'));
-        }
+        window.clearTimeout(timeout);
+        if (wsRef.current !== ws) return;
+        wsRef.current = null;
+        const wasConnected = wasConnectedRef.current;
+        resetRoomState();
+        setStatus('error');
+        setError('Connection to the duel relay closed. Check the relay URL and try again.');
+        if (wasConnected) handlersRef.current.onDisconnect();
       };
     },
     [resetRoomState]
@@ -145,34 +148,13 @@ export function useServerConnection(handlers: ServerHandlers) {
     return true;
   }, []);
 
-  const createRoom = useCallback(
-    (name: string) => {
-      setError(null);
-      sendRaw({ kind: 'create', name });
-    },
-    [sendRaw]
-  );
-
-  const joinRoom = useCallback(
-    (code: string, name: string) => {
-      setError(null);
-      sendRaw({ kind: 'join', roomCode: code.trim().toUpperCase(), name });
-    },
-    [sendRaw]
-  );
-
   const send = useCallback(
     (msg: OnlineMessage): boolean => sendRaw({ kind: 'relay', msg }),
     [sendRaw]
   );
 
   const disconnect = useCallback(() => {
-    intentionalCloseRef.current = true;
-    try {
-      wsRef.current?.close();
-    } catch {
-      // ignore
-    }
+    wsRef.current?.close();
     wsRef.current = null;
     resetRoomState();
     setStatus('idle');
@@ -181,12 +163,8 @@ export function useServerConnection(handlers: ServerHandlers) {
 
   useEffect(() => {
     return () => {
-      intentionalCloseRef.current = true;
-      try {
-        wsRef.current?.close();
-      } catch {
-        // ignore
-      }
+      wsRef.current?.close();
+      wsRef.current = null;
     };
   }, []);
 
@@ -195,13 +173,11 @@ export function useServerConnection(handlers: ServerHandlers) {
     role,
     roomCode,
     error,
-    connect,
-    createRoom,
-    joinRoom,
+    relayUrl,
+    enterRoom,
     send,
     disconnect,
     isConnected: status === 'connected',
-    isSocketOpen: status === 'lobby' || status === 'waiting' || status === 'connected',
   };
 }
 

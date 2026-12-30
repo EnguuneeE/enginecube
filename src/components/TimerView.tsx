@@ -453,7 +453,7 @@ export function TimerView({
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const ms = parseManualTimeInput(manualInput);
+    const ms = parseManualTimeInput(manualInput.replace(',', '.'));
     if (ms === null) return;
     const base = {
       timeMs: ms,
@@ -907,23 +907,35 @@ export function TimerView({
 
         {/* Center Timer Pad */}
         <div
-          className="timer-pad"
+          className={manualMode ? 'timer-pad manual-pad' : 'timer-pad'}
           onPointerDown={(e) => {
             if (manualMode) return;
+            if (!e.isPrimary || e.button !== 0) return;
             if ((e.target as HTMLElement).closest('button, input, select, form')) return;
             e.currentTarget.setPointerCapture(e.pointerId);
             beginHold();
           }}
           onPointerUp={(e) => {
             if (manualMode) return;
-            if ((e.target as HTMLElement).closest('button, input, select, form')) return;
+            if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
             releaseHold();
+          }}
+          onLostPointerCapture={(e) => {
+            if (e.target !== e.currentTarget) return;
+            clearHoldTimer();
+            const phase = phaseRef.current;
+            if (phase === 'holding' || phase === 'ready') {
+              setPhase(settings.inspection && inspectStartRef.current > 0 ? 'inspecting' : 'idle');
+            }
+            if (phase === 'stopped_wait') setPhase('idle');
           }}
         >
           {manualMode ? (
             <form className="manual-form" onSubmit={handleManualSubmit}>
               <input
                 className="manual-input mono"
+                aria-label="Solve time"
+                inputMode="decimal"
                 placeholder="12.34 or 1234"
                 value={manualInput}
                 onChange={(e) => setManualInput(e.target.value)}
@@ -938,12 +950,21 @@ export function TimerView({
               <div className={timerClass}>{displayMainText()}</div>
               {phase === 'idle' && (
                 <div className="timer-keyhint mono">
-                  {settings.inspection ? 'SPACE · Inspect / Start' : 'HOLD SPACE · Start'}
+                  <span className="keyboard-hint">
+                    {settings.inspection ? 'SPACE · Inspect / Start' : 'HOLD SPACE · Start'}
+                  </span>
+                  <span className="touch-hint">
+                    {settings.inspection ? 'Tap to inspect' : 'Hold until green, then release'}
+                  </span>
                 </div>
               )}
+              {phase === 'running' && <div className="timer-keyhint touch-hint mono">Tap to stop</div>}
               {phase === 'inspecting' && (
                 <div className="timer-keyhint mono">
-                  {inspectPenalty === 'OK' ? 'INSPECTION · Hold SPACE to start' : `INSPECTION PENALTY: ${inspectPenalty}`}
+                  {inspectPenalty === 'OK' ? <>
+                      <span className="keyboard-hint">Inspection · Hold SPACE to start</span>
+                      <span className="touch-hint">Inspection · Hold until green, then release</span>
+                    </> : `INSPECTION PENALTY: ${inspectPenalty}`}
                 </div>
               )}
             </div>
@@ -979,22 +1000,22 @@ export function TimerView({
             </div>
           )}
 
-          {/* Bottom summary strip (compact) */}
-          {!isRunning && (
-            <div className="stage-bottom-strip">
-              <div className="inline-ao mono">
-                <span>ao5 <strong>{formatTime(stats.ao5, settings.precision)}</strong></span>
-                <span>ao12 <strong>{formatTime(stats.ao12, settings.precision)}</strong></span>
-                <span>best <strong>{formatTime(stats.best, settings.precision)}</strong></span>
-              </div>
-              {settings.showNetPreview && previewCube && (
-                <div className="net-preview-card">
-                  <CubeNet cube={previewCube} width={196} />
-                </div>
-              )}
-            </div>
-          )}
         </div>
+
+        {!isRunning && (
+          <div className="stage-bottom-strip">
+            <div className="inline-ao mono">
+              <span>ao5 <strong>{formatTime(stats.ao5, settings.precision)}</strong></span>
+              <span>ao12 <strong>{formatTime(stats.ao12, settings.precision)}</strong></span>
+              <span>best <strong>{formatTime(stats.best, settings.precision)}</strong></span>
+            </div>
+            {settings.showNetPreview && previewCube && (
+              <div className="net-preview-card">
+                <CubeNet cube={previewCube} width={196} />
+              </div>
+            )}
+          </div>
+        )}
       </main>
 
       {/* Solve detail modal */}

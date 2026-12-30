@@ -29,6 +29,7 @@ import { generateScramble, getPuzzleMeta, PuzzleId, PUZZLES } from '../engine/sc
 import { formatSolveTime, formatTime, Penalty, SolveRecord } from '../engine/stats';
 import { createCommitment, OnlineMessage, RevealData, scrambleCommitment, verifyCommitment } from '../net/protocol';
 import { usePeerConnection } from '../net/peer';
+import { readRoomInvite } from '../net/roomInvite';
 import { useServerConnection } from '../net/serverPeer';
 import { playBeep } from '../utils/audio';
 import { randomSalt } from '../utils/hash';
@@ -67,6 +68,13 @@ interface DuelViewProps {
 
 const PENALTIES: Penalty[] = ['OK', '+2', 'DNF'];
 
+const LEGACY_BOT_LEVELS = new Map([
+  ['Nova · Club Cuber', 'Level 1'],
+  ['Riley · Contender', 'Level 2'],
+  ['Alex · Pro', 'Level 3'],
+  ['Vince · Champion', 'Level 4'],
+]);
+
 function fmtSide(
   ms: number | null,
   penalty: Penalty,
@@ -91,7 +99,7 @@ export function DuelView({
   onAddSolve,
 }: DuelViewProps) {
   // ---- Setup configuration ----
-  const [mode, setMode] = useState<DuelMode>('ai');
+  const [mode, setMode] = useState<DuelMode>(() => readRoomInvite() ? 'online' : 'ai');
   const [difficultyId, setDifficultyId] = useState<DifficultyId>('contender');
   const [winsNeeded, setWinsNeeded] = useState<number>(2);
   const [puzzle, setPuzzle] = useState<PuzzleId>(activeSession.puzzle);
@@ -100,12 +108,11 @@ export function DuelView({
   const [recordToSession, setRecordToSession] = useState(true);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [onlineTransport, setOnlineTransport] = useState<'manual' | 'server'>(() => {
+    if (readRoomInvite()) return 'server';
     try {
-      return window.localStorage.getItem('enginecube.onlineTransport') === 'server'
-        ? 'server'
-        : 'manual';
+      return window.localStorage.getItem('enginecube.onlineTransport') === 'manual' ? 'manual' : 'server';
     } catch {
-      return 'manual';
+      return 'server';
     }
   });
   const [remotePeerName, setRemotePeerName] = useState('');
@@ -184,7 +191,7 @@ export function DuelView({
   const playerSideName = playerName.trim() || 'You';
   const opponentSideName =
     mode === 'ai'
-      ? `${difficulty.persona} · ${difficulty.title}`
+      ? difficulty.label
       : mode === 'online'
         ? remotePeerName || 'Opponent'
         : friendName.trim() || 'Player 2';
@@ -906,6 +913,26 @@ export function DuelView({
     }
   }, [resetAttempt, resetOnlineProtocol, screen, serverConn]);
 
+  const chooseMode = (next: DuelMode) => {
+    if (mode === 'online' && next !== 'online') {
+      if (onlineTransport === 'server') leaveServer();
+      else leaveOnline();
+    }
+    setMode(next);
+  };
+
+  const chooseTransport = (next: 'manual' | 'server') => {
+    if (next === onlineTransport) return;
+    if (onlineTransport === 'server') leaveServer();
+    else leaveOnline();
+    setOnlineTransport(next);
+    try {
+      localStorage.setItem('enginecube.onlineTransport', next);
+    } catch {
+      // The current selection still works without browser storage.
+    }
+  };
+
   const concedeMatch = () => {
     if (!matchId) return;
     if (mode === 'online') {
@@ -1078,13 +1105,13 @@ export function DuelView({
             <div className="duel-field">
               <span className="detail-label">Opponent</span>
               <div className="seg-group full">
-                <button className={mode === 'ai' ? 'active' : ''} onClick={() => setMode('ai')}>
+                <button className={mode === 'ai' ? 'active' : ''} onClick={() => chooseMode('ai')}>
                   Computer
                 </button>
-                <button className={mode === 'local' ? 'active' : ''} onClick={() => setMode('local')}>
+                <button className={mode === 'local' ? 'active' : ''} onClick={() => chooseMode('local')}>
                   Friend (same device)
                 </button>
-                <button className={mode === 'online' ? 'active' : ''} onClick={() => setMode('online')}>
+                <button className={mode === 'online' ? 'active' : ''} onClick={() => chooseMode('online')}>
                   Online (internet)
                 </button>
               </div>
@@ -1092,10 +1119,21 @@ export function DuelView({
                 {mode === 'ai'
                   ? 'Race a simulated cuber on the same scramble, live.'
                   : mode === 'online'
-                    ? 'Link two browsers anywhere in the world with copy-paste codes — no account or server. Hash commitments keep both sides honest.'
+                    ? 'Create a room and share its invite link, or join a room with its code.'
                     : 'Pass-and-play: both players solve the same scramble one after another. Times stay hidden until both finish.'}
               </p>
             </div>
+
+            <label className="duel-field">
+              <span className="detail-label">{mode === 'local' ? 'Player 1 name' : 'Your name'}</span>
+              <input
+                className="input"
+                value={playerName}
+                maxLength={18}
+                onChange={(e) => setPlayerName(e.target.value)}
+                placeholder="You"
+              />
+            </label>
 
             {mode === 'ai' ? (
               <div className="duel-field">
@@ -1107,9 +1145,7 @@ export function DuelView({
                       className={`diff-card ${difficultyId === d.id ? 'selected' : ''}`}
                       onClick={() => setDifficultyId(d.id)}
                     >
-                      <span className="diff-name">
-                        {d.persona} · {d.title}
-                      </span>
+                      <span className="diff-name">{d.label}</span>
                       <span className="diff-pace mono">
                         ≈ {formatTime(baseline.ms * d.multiplier, settings.precision)} avg
                       </span>
@@ -1124,27 +1160,13 @@ export function DuelView({
                   <div className="seg-group full">
                     <button
                       className={onlineTransport === 'server' ? 'active' : ''}
-                      onClick={() => {
-                        setOnlineTransport('server');
-                        try {
-                          window.localStorage.setItem('enginecube.onlineTransport', 'server');
-                        } catch {
-                          // ignore
-                        }
-                      }}
+                      onClick={() => chooseTransport('server')}
                     >
                       Server room
                     </button>
                     <button
                       className={onlineTransport === 'manual' ? 'active' : ''}
-                      onClick={() => {
-                        setOnlineTransport('manual');
-                        try {
-                          window.localStorage.setItem('enginecube.onlineTransport', 'manual');
-                        } catch {
-                          // ignore
-                        }
-                      }}
+                      onClick={() => chooseTransport('manual')}
                     >
                       Manual codes (no server)
                     </button>
@@ -1181,16 +1203,6 @@ export function DuelView({
             )}
 
             <div className="duel-form-grid">
-              <div className="duel-field">
-                <span className="detail-label">{mode === 'local' ? 'Player 1 name' : 'Your name'}</span>
-                <input
-                  className="input"
-                  value={playerName}
-                  maxLength={18}
-                  onChange={(e) => setPlayerName(e.target.value)}
-                  placeholder="You"
-                />
-              </div>
               <div className="duel-field">
                 <span className="detail-label">Puzzle</span>
                 <select
@@ -1572,30 +1584,41 @@ export function DuelView({
               <div
                 className="timer-pad duel-pad"
                 onPointerDown={(e) => {
+                  if (!e.isPrimary || e.button !== 0) return;
                   if ((e.target as HTMLElement).closest('button, input, select, form')) return;
                   e.currentTarget.setPointerCapture(e.pointerId);
                   beginHold();
                 }}
                 onPointerUp={(e) => {
-                  if ((e.target as HTMLElement).closest('button, input, select, form')) return;
+                  if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
                   releaseHold();
+                }}
+                onLostPointerCapture={(e) => {
+                  if (e.target !== e.currentTarget) return;
+                  clearHoldTimer();
+                  const phase = phaseRef.current;
+                  if (phase === 'holding' || phase === 'ready') {
+                    setPhase(settings.inspection && inspectStartRef.current > 0 ? 'inspecting' : 'idle');
+                  }
                 }}
               >
                 <div className="timer-readout-group">
                   <div className={timerClass}>{displayMainText()}</div>
                   <div className="timer-keyhint mono">
-                    {mode === 'local'
-                      ? `${currentSolverName} · ${
-                          settings.inspection ? 'SPACE · Inspect / Start' : 'HOLD SPACE · Start'
-                        }`
-                      : settings.inspection
-                        ? 'SPACE · Inspect / Start'
-                        : 'HOLD SPACE · Start'}
+                    {mode === 'local' && <>{currentSolverName} · </>}
+                    <span className="keyboard-hint">
+                      {settings.inspection ? 'SPACE · Inspect / Start' : 'HOLD SPACE · Start'}
+                    </span>
+                    <span className="touch-hint">
+                      {isRunning ? 'Tap to stop' : phase === 'idle' && settings.inspection
+                        ? 'Tap to inspect'
+                        : 'Hold until green, then release'}
+                    </span>
                   </div>
                   {phase === 'inspecting' && (
                     <div className="timer-keyhint mono">
                       {inspectPenalty === 'OK'
-                        ? 'INSPECTION · Hold SPACE to start'
+                        ? <span className="keyboard-hint">Inspection · Hold SPACE to start</span>
                         : `INSPECTION PENALTY: ${inspectPenalty}`}
                     </div>
                   )}
@@ -1734,7 +1757,9 @@ export function DuelView({
                   </span>
                   <span className="duel-history-main">
                     <span className="duel-history-opp">
-                      {d.playerName} vs {d.opponentName}
+                      {d.playerName} vs {d.mode === 'ai'
+                        ? LEGACY_BOT_LEVELS.get(d.opponentName) ?? d.opponentName
+                        : d.opponentName}
                       {d.forfeited ? ' (conceded)' : ''}
                     </span>
                     <span className="muted mono duel-history-meta">

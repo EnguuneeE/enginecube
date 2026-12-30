@@ -10,13 +10,16 @@ interface OnlineLinkPanelProps {
 
 export function OnlineLinkPanel({ peer, peerName, onStartAsHost, onLeave }: OnlineLinkPanelProps) {
   const [remoteCode, setRemoteCode] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState('');
   const [joining, setJoining] = useState(false);
 
-  const copyCode = () => {
-    void navigator.clipboard.writeText(peer.localCode);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
+  const copyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(peer.localCode);
+      setCopyStatus('Code copied.');
+    } catch {
+      setCopyStatus('Select the code and copy it manually.');
+    }
   };
 
   const statusLabel =
@@ -43,6 +46,7 @@ export function OnlineLinkPanel({ peer, peerName, onStartAsHost, onLeave }: Onli
       </div>
 
       {peer.error && <p className="online-error">{peer.error}</p>}
+      {peer.localCode && copyStatus && <p role="status" className="muted">{copyStatus}</p>}
 
       {!peer.isConnected && peer.role === null && (
         <>
@@ -91,13 +95,17 @@ export function OnlineLinkPanel({ peer, peerName, onStartAsHost, onLeave }: Onli
               rows={3}
               value={peer.localCode}
               readOnly
+              onFocus={(e) => e.target.select()}
               placeholder="Generate an invite code first…"
             />
-            <div className="row-gap-xs">
-              <button className="btn-sm" onClick={copyCode} disabled={!peer.localCode}>
-                {copied ? 'Copied' : 'Copy code'}
+            <div className="row-gap-xs room-actions">
+              <button className="btn-sm" onClick={() => void copyCode()} disabled={!peer.localCode}>
+                Copy code
               </button>
-              <button className="btn-sm" onClick={() => void peer.generateOffer()}>
+              <button className="btn-sm" disabled={peer.status === 'preparing'} onClick={() => {
+                setCopyStatus('');
+                void peer.generateOffer();
+              }}>
                 Regenerate
               </button>
             </div>
@@ -130,15 +138,23 @@ export function OnlineLinkPanel({ peer, peerName, onStartAsHost, onLeave }: Onli
             rows={3}
             value={peer.localCode}
             readOnly
+            onFocus={(e) => e.target.select()}
           />
-          <button className="btn-sm" onClick={copyCode}>
-            {copied ? 'Copied' : 'Copy code'}
+          <button className="btn-sm" onClick={() => void copyCode()}>
+            Copy code
           </button>
           <p className="muted duel-hint">
             Once the host pastes it, you will connect automatically. Stay on this tab/name —
             the host picks the puzzle and format and starts the match.
           </p>
         </div>
+      )}
+
+      {!peer.isConnected && peer.role && (
+        <button className="btn-sm" onClick={() => {
+          setCopyStatus('');
+          onLeave();
+        }}>Cancel connection</button>
       )}
 
       {peer.isConnected && (
