@@ -1060,15 +1060,9 @@ export function DuelView({
                       <span className="diff-pace mono">
                         ≈ {formatTime(baseline.ms * d.multiplier, settings.precision)} avg
                       </span>
-                      <span className="diff-blurb">{d.blurb}</span>
                     </button>
                   ))}
                 </div>
-                <p className="muted duel-hint">
-                  {baseline.source === 'default'
-                    ? `No ${puzzleMeta.shortLabel} solves recorded yet — using a typical ${formatTime(baseline.ms, settings.precision)} pace.`
-                    : `Scaled from your ${baseline.source} in this puzzle (${formatTime(baseline.ms, settings.precision)}).`}
-                </p>
               </div>
             ) : mode === 'online' ? (
               <OnlineLinkPanel

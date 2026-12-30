@@ -52,7 +52,6 @@ export interface Difficulty {
   /** Standard deviation of the per-solve factor, as a fraction of the mean. */
   variance: number;
   dnfChance: number;
-  blurb: string;
 }
 
 export const DIFFICULTIES: Difficulty[] = [
@@ -64,7 +63,6 @@ export const DIFFICULTIES: Difficulty[] = [
     multiplier: 1.35,
     variance: 0.16,
     dnfChance: 0.04,
-    blurb: 'Warm-up pace — about 35% slower than your average.',
   },
   {
     id: 'contender',
@@ -74,7 +72,6 @@ export const DIFFICULTIES: Difficulty[] = [
     multiplier: 1.1,
     variance: 0.13,
     dnfChance: 0.03,
-    blurb: 'A fair fight — slightly slower than your average.',
   },
   {
     id: 'pro',
@@ -84,7 +81,6 @@ export const DIFFICULTIES: Difficulty[] = [
     multiplier: 0.88,
     variance: 0.11,
     dnfChance: 0.02,
-    blurb: 'Tournament pace — needs a solve well under your average.',
   },
   {
     id: 'champion',
@@ -94,7 +90,6 @@ export const DIFFICULTIES: Difficulty[] = [
     multiplier: 0.72,
     variance: 0.09,
     dnfChance: 0.01,
-    blurb: 'Finals pace — only your very best solves take this.',
   },
 ];
 
