@@ -178,15 +178,26 @@ export function createRanked(accounts, secure) {
   }
 
   function showScramble(match, now) {
-    match.scrambleAt = now;
+    match.startBy = now + MAX_START_DELAY_MS;
+    if (match.ranked) {
+      for (const player of match.players) match.startBy = Math.min(match.startBy, player.passedAt + LIVENESS_MS);
+    }
+    const startInMs = Math.max(0, Math.floor(match.startBy - now));
     const scramble = scramble3x3();
-    setDeadline(match, MAX_START_DELAY_MS + MAX_SOLVE_MS, 'The solve expired. Elo was unchanged.');
-    for (const participant of match.players) send(participant, { type: 'scramble', scramble });
+    setDeadline(match, startInMs, 'The start window expired. Elo was unchanged.');
+    for (const participant of match.players) send(participant, { type: 'scramble', scramble, startInMs });
+  }
+
+  function scheduleSolveDeadline(match) {
+    if (match.players.some((player) => player.startedAt === null)) return;
+    const unfinished = match.players.filter((player) => player.finishedMs === null);
+    const deadline = Math.min(...unfinished.map((player) => player.startedAt + MAX_SOLVE_MS));
+    setDeadline(match, deadline - performance.now(), 'The solve expired. Elo was unchanged.');
   }
 
   function startMatch(first, second, mode, now) {
     const ranked = mode === 'ranked';
-    const match = { id: randomUUID(), players: [first, second], ranked, timer: null, scrambleAt: null, settlement: null };
+    const match = { id: randomUUID(), players: [first, second], ranked, timer: null, startBy: null, settlement: null };
     matches.add(match);
     match.players.forEach((participant, i) => {
       active.set(participant.id, participant);
@@ -259,7 +270,7 @@ export function createRanked(accounts, secure) {
     }
     if (!match) return error(player, 'Find a match first.');
 
-    if (msg.type === 'ready' && match.ranked && match.scrambleAt === null) {
+    if (msg.type === 'ready' && match.ranked && match.startBy === null) {
       if (msg.direction !== player.direction) return error(player, 'Pass the current camera check.');
       player.passedAt ??= now;
       if (match.players.every((participant) => participant.passedAt !== null)) {
@@ -268,11 +279,12 @@ export function createRanked(accounts, secure) {
       return;
     }
 
-    if (msg.type === 'start' && match.scrambleAt !== null && player.startedAt === null) {
-      if (now - match.scrambleAt > MAX_START_DELAY_MS || (match.ranked && now - player.passedAt > LIVENESS_MS)) {
+    if (msg.type === 'start' && match.startBy !== null && player.startedAt === null) {
+      if (now > match.startBy) {
         return closeMatch(match, 'The start window or camera check expired. Elo was unchanged.');
       }
       player.startedAt = now;
+      scheduleSolveDeadline(match);
       return;
     }
 
@@ -287,6 +299,7 @@ export function createRanked(accounts, secure) {
       player.finishedMs = elapsedMs;
       send(player, { type: 'submitted' });
       if (match.players.every((participant) => participant.finishedMs !== null)) match.settlement = complete(match);
+      else scheduleSolveDeadline(match);
       return;
     }
     return error(player, 'That action is unavailable at this stage of the match.');

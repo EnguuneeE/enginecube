@@ -19,7 +19,7 @@ type RankedEvent =
   | { type: 'invited' | 'invitationSent'; id: string; username: string }
   | { type: 'invitationClosed'; id: string; message: string }
   | { type: 'friendlyMatch' | 'unrankedMatch'; opponent: string }
-  | { type: 'scramble'; scramble: string }
+  | { type: 'scramble'; scramble: string; startInMs: number }
   | { type: 'submitted' }
   | { type: 'cancelled' | 'error'; message: string }
   | { type: 'result'; ranked: boolean; ratingDelta: number; account: Account; opponent: Account; timeMs: number; opponentTimeMs: number };
@@ -62,10 +62,12 @@ export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
   const [direction, setDirection] = useState<LivenessDirection>('left');
   const [passed, setPassed] = useState(false);
   const [scramble, setScramble] = useState('');
+  const [startSeconds, setStartSeconds] = useState(0);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [result, setResult] = useState<Result | null>(null);
   const socket = useRef<WebSocket | null>(null);
   const startedAt = useRef(0);
+  const startDeadline = useRef(0);
   const metrics = useRef<CameraMetricsSummary | null>(null);
   const claimStage = useRef<Stage>('lobby');
   const inCamera = mode === 'ranked' && (stage === 'challenge' || stage === 'scramble' || stage === 'running');
@@ -75,6 +77,14 @@ export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
     claimStage.current = next;
     setStage(next);
   }, []);
+
+  useEffect(() => {
+    if (stage !== 'scramble') return;
+    const interval = window.setInterval(() => {
+      setStartSeconds(Math.max(0, Math.ceil((startDeadline.current - performance.now()) / 1000)));
+    }, 200);
+    return () => window.clearInterval(interval);
+  }, [stage]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -153,8 +163,27 @@ export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
     setShowInviteLink(false);
     try {
       setAccount(await accountRequest('/logout'));
+      go('lobby');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not sign out.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reconnect() {
+    setBusy(true);
+    setError('');
+    try {
+      const current = await accountRequest();
+      setAccount(current);
+      if (current) setConnectionAttempt((attempt) => attempt + 1);
+      else {
+        go('lobby');
+        setError('Your session expired. Sign in again to play.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not reconnect.');
     } finally {
       setBusy(false);
     }
@@ -172,12 +201,18 @@ export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
       window.clearTimeout(timeout);
       if (socket.current === ws) setConnection('open');
     };
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       window.clearTimeout(timeout);
       if (socket.current !== ws) return;
       socket.current = null;
       setConnection('closed');
       setInvitation(null);
+      if (event.code === 1008 && event.reason === 'Sign in again') {
+        setAccount(null);
+        go('lobby');
+        setError('Your session expired. Sign in again to play.');
+        return;
+      }
       if (claimStage.current === 'lobby' || claimStage.current === 'result') return;
       go('lobby');
       setError('The duel connection closed. Reconnect to play again.');
@@ -221,10 +256,14 @@ export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
           setInvitation((current) => current?.id === message.id ? null : current);
           setNotice(message.message);
           break;
-        case 'scramble':
+        case 'scramble': {
+          const startInMs = message.startInMs ?? 45000;
           setScramble(message.scramble);
+          startDeadline.current = performance.now() + startInMs;
+          setStartSeconds(Math.ceil(startInMs / 1000));
           go('scramble');
           break;
+        }
         case 'submitted':
           go('submitted');
           break;
@@ -252,8 +291,9 @@ export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
 
   function findMatch(nextMode: QueueMode) {
     const current = claimStage.current;
-    if (current !== 'lobby' && (current !== 'challenge' || nextMode !== 'unranked')) return;
-    const type = nextMode === 'ranked' ? 'queue' : current === 'challenge' ? 'switchUnranked' : 'queueUnranked';
+    const canSwitch = mode === 'ranked' && (current === 'challenge' || current === 'scramble');
+    if (current !== 'lobby' && (!canSwitch || nextMode !== 'unranked')) return;
+    const type = nextMode === 'ranked' ? 'queue' : canSwitch ? 'switchUnranked' : 'queueUnranked';
     if (!send({ type })) return;
     setError('');
     setNotice('');
@@ -282,7 +322,8 @@ export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
   }
 
   function start() {
-    if (claimStage.current !== 'scramble' || !send({ type: 'start' })) return;
+    if (claimStage.current !== 'scramble' || performance.now() >= startDeadline.current || (mode === 'ranked' && !passed)) return;
+    if (!send({ type: 'start' })) return;
     startedAt.current = performance.now();
     go('running');
   }
@@ -347,14 +388,11 @@ export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
           <div className="row-gap-xs room-actions">
             <strong>{account.username}</strong>
             <span className="pill-tag mono">{account.rating} Elo · {account.games} ranked games</span>
-            {stage === 'lobby' && <button className="btn-sm" disabled={busy} onClick={() => void signOut()}>Sign out</button>}
+            {(stage === 'lobby' || stage === 'result') && <button className="btn-sm" disabled={busy} onClick={() => void signOut()}>Sign out</button>}
           </div>
           {connection === 'connecting' && <p role="status">Connecting…</p>}
           {connection === 'closed' && (
-            <button className="btn-sm" onClick={() => {
-              setError('');
-              setConnectionAttempt((attempt) => attempt + 1);
-            }}>Reconnect</button>
+            <button className="btn-sm" disabled={busy} onClick={() => void reconnect()}>Reconnect</button>
           )}
           {invitation && (
             <section className="online-panel" aria-label="Friendly challenge">
@@ -418,8 +456,12 @@ export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
               <p className="mono ranked-scramble">{scramble}</p>
               {stage === 'scramble' ? (
                 <>
-                  <p role="status">Apply the scramble and start within 45 seconds.</p>
-                  <button className="btn-sm primary" onClick={start}>Start solve</button>
+                  <p>Apply the scramble, then start your solve.</p>
+                  <p role="timer" className="mono">Time to start {startSeconds}s</p>
+                  <div className="row-gap-xs room-actions">
+                    <button className="btn-sm primary" disabled={startSeconds === 0 || (mode === 'ranked' && !passed)} onClick={start}>Start solve</button>
+                    {mode === 'ranked' && !passed && <button className="btn-sm" onClick={() => findMatch('unranked')}>Play unranked</button>}
+                  </div>
                 </>
               ) : (
                 <button className="btn-sm primary" onClick={finish}>Stop solve · {formatTime(elapsedMs, 2)}</button>
@@ -432,7 +474,12 @@ export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
               onMetrics={(sample) => { metrics.current = sample; }}
               rankedDirection={direction}
               onLivenessPass={() => {
-                if (claimStage.current === 'challenge' && send({ type: 'ready', direction })) setPassed(true);
+                if (claimStage.current === 'scramble' ||
+                  (claimStage.current === 'challenge' && send({ type: 'ready', direction }))) setPassed(true);
+              }}
+              onCameraUnavailable={() => {
+                metrics.current = null;
+                setPassed(false);
               }}
               lockFacing={passed}
             />

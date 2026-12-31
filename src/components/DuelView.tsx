@@ -9,6 +9,7 @@ import {
   DuelMatchRecord,
   DuelMode,
   DuelRoundRecord,
+  DuelWinner,
   effectiveDuelMs,
   isMatchDecided,
   matchScore,
@@ -201,6 +202,8 @@ export function DuelView({
     mode === 'local' && turn === 'opponent' ? opponentSideName : playerSideName;
 
   const score = useMemo(() => matchScore(rounds), [rounds]);
+  const onlineRoundLimit = mode === 'online' ? scrambleHashesRef.current.length || Infinity : Infinity;
+  const decided = isMatchDecided(rounds, winsNeeded, onlineRoundLimit);
   const lastRound = rounds[rounds.length - 1] ?? null;
   const displayRound =
     phase === 'roundResult' || phase === 'matchEnd' ? rounds.length : rounds.length + 1;
@@ -535,7 +538,7 @@ export function DuelView({
   }, [phase]);
 
   const finalizeMatch = useCallback(
-    (currentRounds: DuelRoundRecord[], winner: 'player' | 'opponent', forfeited = false) => {
+    (currentRounds: DuelRoundRecord[], winner: DuelWinner, forfeited = false) => {
       if (!matchId) return;
       const record = buildMatchRecord({
         id: matchId,
@@ -557,7 +560,7 @@ export function DuelView({
         playBeep(880, 120, 0.09);
         window.setTimeout(() => playBeep(1175, 140, 0.09), 150);
         window.setTimeout(() => playBeep(1568, 220, 0.09), 320);
-      } else {
+      } else if (winner === 'opponent') {
         playBeep(220, 260, 0.08);
       }
     },
@@ -590,8 +593,9 @@ export function DuelView({
         }
       }
     }
-    if (isMatchDecided(rounds, winsNeeded)) {
-      finalizeMatch(rounds, score.playerWins > score.opponentWins ? 'player' : 'opponent');
+    if (decided) {
+      const winner = score.playerWins === score.opponentWins ? 'draw' : score.playerWins > score.opponentWins ? 'player' : 'opponent';
+      finalizeMatch(rounds, winner);
       return;
     }
     if (mode === 'online') {
@@ -607,6 +611,7 @@ export function DuelView({
     prepareRound(puzzle);
   }, [
     activeSession.solves,
+    decided,
     finalizeMatch,
     lastRound,
     matchId,
@@ -619,7 +624,6 @@ export function DuelView({
     rounds,
     score.opponentWins,
     score.playerWins,
-    winsNeeded,
   ]);
 
   const adjustPenalty = (side: 'player' | 'opponent', penalty: Penalty) => {
@@ -1046,7 +1050,6 @@ export function DuelView({
   const opponentProgress = opponentSample
     ? raceProgress(elapsedMs, opponentSample.paceMs)
     : 0;
-  const decided = isMatchDecided(rounds, winsNeeded);
   const lastMargin =
     lastRound &&
     Number.isFinite(effectiveDuelMs(lastRound.playerMs, lastRound.playerPenalty)) &&
@@ -1557,10 +1560,10 @@ export function DuelView({
               </section>
             ) : phase === 'matchEnd' && finalRecord ? (
               <section
-                className={`duel-panel result-panel ${finalRecord.winner === 'player' ? 'win' : 'lose'}`}
+                className={`duel-panel result-panel ${finalRecord.winner === 'player' ? 'win' : finalRecord.winner === 'opponent' ? 'lose' : ''}`}
               >
                 <h3 className="result-title">
-                  {finalRecord.winner === 'player'
+                  {finalRecord.winner === 'draw' ? 'Match tied' : finalRecord.winner === 'player'
                     ? `${playerSideName} win${playerSideName === 'You' ? '' : 's'} the match!`
                     : `${opponentSideName} win${opponentSideName === 'You' ? '' : 's'} the match`}
                 </h3>
@@ -1690,7 +1693,7 @@ export function DuelView({
               <tr>
                 <td>Matches</td>
                 <td>
-                  {statsAll.matchWins}W — {statsAll.matchLosses}L
+                  {statsAll.matchWins}W — {statsAll.matchLosses}L{statsAll.matchDraws > 0 && ` — ${statsAll.matchDraws}D`}
                 </td>
                 <td className="accent">
                   {statsAll.winRate === null
@@ -1731,7 +1734,7 @@ export function DuelView({
               <tr>
                 <td>Online</td>
                 <td>
-                  {statsOnline.matchWins}W — {statsOnline.matchLosses}L
+                  {statsOnline.matchWins}W — {statsOnline.matchLosses}L{statsOnline.matchDraws > 0 && ` — ${statsOnline.matchDraws}D`}
                 </td>
                 <td className="muted">{statsOnline.matchesPlayed} played</td>
               </tr>
@@ -1759,8 +1762,8 @@ export function DuelView({
             <div className="duel-history">
               {duels.slice(0, 10).map((d) => (
                 <div key={d.id} className="duel-history-row">
-                  <span className={`history-wl ${d.winner === 'player' ? 'w' : 'l'}`}>
-                    {d.winner === 'player' ? 'W' : 'L'}
+                  <span className={`history-wl ${d.winner === 'player' ? 'w' : d.winner === 'opponent' ? 'l' : ''}`}>
+                    {d.winner === 'draw' ? 'D' : d.winner === 'player' ? 'W' : 'L'}
                   </span>
                   <span className="duel-history-main">
                     <span className="duel-history-opp">

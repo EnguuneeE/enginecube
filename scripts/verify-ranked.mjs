@@ -85,6 +85,8 @@ async function startMatch(host, guest) {
   const [first, second] = await Promise.all([host.receive('scramble'), guest.receive('scramble')]);
   assert.equal(first.scramble, second.scramble);
   assert.equal(first.scramble.split(' ').length, 20);
+  assert.equal(first.startInMs, second.startInMs);
+  assert.ok(first.startInMs > 0 && first.startInMs <= 45000);
   host.send('start');
   guest.send('start');
   return performance.now();

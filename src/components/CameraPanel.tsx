@@ -15,6 +15,7 @@ interface CameraPanelProps {
   onMetrics: (metrics: CameraMetricsSummary) => void;
   rankedDirection?: LivenessDirection;
   onLivenessPass?: () => void;
+  onCameraUnavailable?: () => void;
   lockFacing?: boolean;
 }
 
@@ -45,7 +46,7 @@ function emptySummary(): CameraMetricsSummary {
   };
 }
 
-export function CameraPanel({ running, onAutoStop, onMetrics, rankedDirection, onLivenessPass, lockFacing }: CameraPanelProps) {
+export function CameraPanel({ running, onAutoStop, onMetrics, rankedDirection, onLivenessPass, onCameraUnavailable, lockFacing }: CameraPanelProps) {
   const [enabled, setEnabled] = useState(true);
   const [retry, setRetry] = useState(0);
   const [facing, setFacing] = useState<'user' | 'environment'>('user');
@@ -68,6 +69,7 @@ export function CameraPanel({ running, onAutoStop, onMetrics, rankedDirection, o
   const onMetricsRef = useRef(onMetrics);
   const onAutoStopRef = useRef(onAutoStop);
   const onLivenessPassRef = useRef(onLivenessPass);
+  const onCameraUnavailableRef = useRef(onCameraUnavailable);
   const thresholdRef = useRef(0.02);
   const autoStopRef = useRef(autoStop);
 
@@ -101,6 +103,7 @@ export function CameraPanel({ running, onAutoStop, onMetrics, rankedDirection, o
   onMetricsRef.current = onMetrics;
   onAutoStopRef.current = onAutoStop;
   onLivenessPassRef.current = onLivenessPass;
+  onCameraUnavailableRef.current = onCameraUnavailable;
   thresholdRef.current = Math.max(0.004, 0.04 - (sensitivity / 100) * 0.036);
   autoStopRef.current = autoStop;
   challengeRef.current = challengeDir;
@@ -165,19 +168,38 @@ export function CameraPanel({ running, onAutoStop, onMetrics, rankedDirection, o
 
   // Camera stream lifecycle
   useEffect(() => {
+    const resetLiveness = () => {
+      passStreakRef.current = 0;
+      lastPassAtRef.current = 0;
+      nextChallengeAtRef.current = 0;
+      setLastPassAt(0);
+      setChallengeDir(rankedDirection ?? null);
+    };
+    resetLiveness();
     if (!enabled) {
       setLive(false);
+      setStarting(false);
       return;
     }
     let cancelled = false;
     setLive(false);
     setStarting(true);
-    passStreakRef.current = 0;
     setError(null);
+    const unavailable = (message: string) => {
+      resetLiveness();
+      runLivenessRef.current = false;
+      setError(message);
+      setLive(false);
+      onCameraUnavailableRef.current?.();
+    };
+    const onEnded = () => {
+      if (!cancelled) unavailable('The camera disconnected. Start it again to continue.');
+    };
     (async () => {
       try {
         if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error('Camera API unavailable (needs HTTPS or localhost).');
+          unavailable(window.isSecureContext ? 'Camera access is unavailable in this browser.' : 'Camera access requires HTTPS or localhost.');
+          return;
         }
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } },
@@ -188,6 +210,12 @@ export function CameraPanel({ running, onAutoStop, onMetrics, rankedDirection, o
           return;
         }
         streamRef.current = stream;
+        const tracks = stream.getVideoTracks();
+        if (!tracks.some((track) => track.readyState === 'live')) {
+          unavailable('No live camera feed was available. Try starting the camera again.');
+          return;
+        }
+        for (const track of tracks) track.addEventListener('ended', onEnded, { once: true });
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
         }
@@ -195,14 +223,13 @@ export function CameraPanel({ running, onAutoStop, onMetrics, rankedDirection, o
       } catch (err) {
         if (cancelled) return;
         const name = err instanceof DOMException ? err.name : '';
-        setError(
+        unavailable(
           name === 'NotAllowedError'
             ? 'Camera permission denied. Allow access in your browser settings.'
             : name === 'NotFoundError'
               ? 'No camera found on this device.'
               : 'Could not start the camera.'
         );
-        setLive(false);
       } finally {
         if (!cancelled) setStarting(false);
       }
@@ -210,11 +237,15 @@ export function CameraPanel({ running, onAutoStop, onMetrics, rankedDirection, o
 
     return () => {
       cancelled = true;
-      streamRef.current?.getTracks().forEach((t) => t.stop());
+      for (const track of streamRef.current?.getTracks() ?? []) {
+        track.removeEventListener('ended', onEnded);
+        track.stop();
+      }
+      if (videoRef.current) videoRef.current.srcObject = null;
       streamRef.current = null;
       prevGrayRef.current = null;
     };
-  }, [enabled, facing, retry]);
+  }, [enabled, facing, rankedDirection, retry]);
 
   useEffect(() => {
     if (live) void videoRef.current?.play().catch(() => undefined);
@@ -229,9 +260,9 @@ export function CameraPanel({ running, onAutoStop, onMetrics, rankedDirection, o
       if (!video || !canvas || video.readyState < 2) return;
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) return;
-      ctx.drawImage(video, 0, 0, ANALYZE_W, ANALYZE_H);
       let data: ImageData;
       try {
+        ctx.drawImage(video, 0, 0, ANALYZE_W, ANALYZE_H);
         data = ctx.getImageData(0, 0, ANALYZE_W, ANALYZE_H);
       } catch {
         return;

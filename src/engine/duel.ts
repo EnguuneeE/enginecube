@@ -35,7 +35,7 @@ export interface DuelMatchRecord {
   formatWinsNeeded: number;
   playerWins: number;
   opponentWins: number;
-  winner: Exclude<DuelWinner, 'draw'>;
+  winner: DuelWinner;
   rounds: DuelRoundRecord[];
   startedAt: number;
   finishedAt: number;
@@ -200,9 +200,9 @@ export function matchScore(rounds: DuelRoundRecord[]): MatchScore {
   return score;
 }
 
-export function isMatchDecided(rounds: DuelRoundRecord[], winsNeeded: number): boolean {
+export function isMatchDecided(rounds: DuelRoundRecord[], winsNeeded: number, roundLimit = Infinity): boolean {
   const s = matchScore(rounds);
-  return s.playerWins >= winsNeeded || s.opponentWins >= winsNeeded;
+  return s.playerWins >= winsNeeded || s.opponentWins >= winsNeeded || rounds.length >= roundLimit;
 }
 
 /** 0..1 race progress for a target time (clamped). */
@@ -221,7 +221,7 @@ export function buildMatchRecord(input: {
   rounds: DuelRoundRecord[];
   startedAt: number;
   finishedAt: number;
-  winner: Exclude<DuelWinner, 'draw'>;
+  winner: DuelWinner;
   forfeited?: boolean;
 }): DuelMatchRecord {
   const score = matchScore(input.rounds);
@@ -246,6 +246,7 @@ export interface DuelStats {
   matchesPlayed: number;
   matchWins: number;
   matchLosses: number;
+  matchDraws: number;
   roundsPlayed: number;
   roundWins: number;
   roundLosses: number;
@@ -260,6 +261,7 @@ export function computeDuelStats(matches: DuelMatchRecord[]): DuelStats {
     matchesPlayed: matches.length,
     matchWins: 0,
     matchLosses: 0,
+    matchDraws: 0,
     roundsPlayed: 0,
     roundWins: 0,
     roundLosses: 0,
@@ -271,7 +273,8 @@ export function computeDuelStats(matches: DuelMatchRecord[]): DuelStats {
 
   for (const m of matches) {
     if (m.winner === 'player') stats.matchWins++;
-    else stats.matchLosses++;
+    else if (m.winner === 'opponent') stats.matchLosses++;
+    else stats.matchDraws++;
     for (const r of m.rounds) {
       stats.roundsPlayed++;
       if (r.winner === 'player') stats.roundWins++;
@@ -285,6 +288,11 @@ export function computeDuelStats(matches: DuelMatchRecord[]): DuelStats {
   let run = 0;
   let runType: 'W' | 'L' | null = null;
   for (const m of chronological) {
+    if (m.winner === 'draw') {
+      run = 0;
+      runType = null;
+      continue;
+    }
     const t = m.winner === 'player' ? 'W' : 'L';
     if (t === runType) run++;
     else {

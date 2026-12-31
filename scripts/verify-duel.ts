@@ -112,6 +112,7 @@ check(effectiveDuelMs(5000, '+2') === 7000, '+2 adds 2000ms');
   const s = matchScore(rounds);
   check(s.playerWins === 1 && s.opponentWins === 1 && s.draws === 1, `score ${JSON.stringify(s)}`);
   check(!isMatchDecided(rounds, 2), '1-1 first-to-2 not decided');
+  check(isMatchDecided(rounds, 2, 3), 'online match ends when the last committed scramble is played');
   const r4 = withWinner({ round: 4, scramble: 'D', playerMs: 9000, playerPenalty: 'OK', opponentMs: 12000, opponentPenalty: 'OK', winner: 'draw' });
   const rounds2 = [...rounds, r4];
   check(isMatchDecided(rounds2, 2), '2-1 first-to-2 decided');
@@ -145,7 +146,7 @@ check(raceProgress(5000, Infinity) === 0, 'progress with infinite target');
 
 // 7. Lifetime stats incl. streaks (chronological by finishedAt, not array order).
 {
-  const mk = (id: string, winner: 'player' | 'opponent', finishedAt: number): DuelMatchRecord => ({
+  const mk = (id: string, winner: DuelMatchRecord['winner'], finishedAt: number): DuelMatchRecord => ({
     id,
     mode: 'ai',
     playerName: 'You',
@@ -182,6 +183,8 @@ check(raceProgress(5000, Infinity) === 0, 'progress with infinite target');
   check(stats.currentStreak?.type === 'L' && stats.currentStreak?.count === 1, `current streak ${JSON.stringify(stats.currentStreak)}`);
   check(stats.bestStreak === 3, `best streak ${stats.bestStreak}`);
   check(stats.roundWins === 3 && stats.roundLosses === 2, 'round W/L aggregate');
+  const withDraw = computeDuelStats([mk('win', 'player', 1000), mk('draw', 'draw', 2000)]);
+  check(withDraw.matchDraws === 1 && withDraw.matchLosses === 0 && withDraw.currentStreak === null, 'a drawn match is recorded separately and ends the streak');
 
   const empty = computeDuelStats([]);
   check(empty.matchesPlayed === 0 && empty.winRate === null && empty.currentStreak === null, 'empty stats');
