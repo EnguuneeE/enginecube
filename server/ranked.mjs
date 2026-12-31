@@ -43,9 +43,9 @@ function cameraAccepted(metrics, elapsedMs) {
 }
 
 export function createRanked(accounts, secure) {
-  const queue = new Map();
+  const queues = { ranked: new Map(), unranked: new Map() };
   const matches = new Set();
-  const active = new Set();
+  const active = new Map();
   const online = new Map();
   const invitations = new Map();
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 });
@@ -55,8 +55,9 @@ export function createRanked(accounts, secure) {
   const error = (player, message) => send(player, { type: 'error', message });
 
   function removeFromQueue(player) {
-    if (queue.get(player.id) !== player) return;
-    queue.delete(player.id);
+    if (!player.queue) return;
+    player.queue.delete(player.id);
+    player.queue = null;
     active.delete(player.id);
   }
 
@@ -76,19 +77,24 @@ export function createRanked(accounts, secure) {
     match.timer.unref();
   }
 
-  function enqueue(player, account) {
+  async function enqueue(player, account, mode) {
     if (active.has(player.id) || invitations.has(player.id)) {
       return error(player, 'Your account is already searching, playing, or handling an invitation.');
     }
+    active.set(player.id, player);
     player.rating = account.rating;
+    const queue = queues[mode];
     let opponent;
     for (const candidate of queue.values()) {
       if (candidate.ws.readyState !== 1) {
         removeFromQueue(candidate);
         continue;
       }
-      if (Math.abs(candidate.rating - player.rating) > MAX_RATING_GAP) continue;
-      if (!accounts.authenticate(candidate.sessionHash)) {
+      if (mode === 'ranked' && Math.abs(candidate.rating - player.rating) > MAX_RATING_GAP) continue;
+      const opponentAccount = await accounts.authenticate(candidate.sessionHash);
+      if (player.ws.readyState !== 1 || active.get(player.id) !== player) return;
+      if (queue.get(candidate.id) !== candidate || candidate.ws.readyState !== 1) continue;
+      if (!opponentAccount) {
         removeFromQueue(candidate);
         candidate.ws.close(1008, 'Sign in again');
         continue;
@@ -97,16 +103,19 @@ export function createRanked(accounts, secure) {
       break;
     }
 
-    if (!opponent && queue.size >= MAX_QUEUE_SIZE) return error(player, 'The ranked queue is full. Try again later.');
-    active.add(player.id);
-    send(player, { type: 'queued', rating: player.rating });
+    if (!opponent && queue.size >= MAX_QUEUE_SIZE) {
+      active.delete(player.id);
+      return error(player, 'The match queue is full. Try again later.');
+    }
+    send(player, { type: 'queued', mode, rating: player.rating });
     if (!opponent) {
       queue.set(player.id, player);
+      player.queue = queue;
       return;
     }
 
-    queue.delete(opponent.id);
-    startMatch(opponent, player, true);
+    removeFromQueue(opponent);
+    startMatch(opponent, player, mode, performance.now());
   }
 
   function closeInvitation(invitation, message) {
@@ -118,7 +127,7 @@ export function createRanked(accounts, secure) {
     }
   }
 
-  function invite(player, username, now) {
+  async function invite(player, username, now) {
     if (typeof username !== 'string' || !/^[a-z0-9_]{3,20}$/i.test(username.trim())) {
       return error(player, 'Enter the other player’s username.');
     }
@@ -126,10 +135,17 @@ export function createRanked(accounts, secure) {
     if (key === player.username.toLowerCase()) return error(player, 'Choose another player.');
     if (active.has(player.id) || invitations.has(player.id)) return error(player, 'Finish your current activity first.');
     if (now - player.lastInvitationAt < 3000) return error(player, 'Wait a moment before sending another challenge.');
-    const opponent = [...(online.get(key) ?? [])].reverse().find((candidate) =>
-      candidate.ws.readyState === 1 && !active.has(candidate.id) && !invitations.has(candidate.id) &&
-      accounts.authenticate(candidate.sessionHash)
-    );
+    const available = (candidate) => candidate.ws.readyState === 1 && !active.has(candidate.id) && !invitations.has(candidate.id);
+    let opponent;
+    for (const candidate of [...(online.get(key) ?? [])].reverse()) {
+      if (!available(candidate)) continue;
+      if (await accounts.authenticate(candidate.sessionHash) && available(candidate)) {
+        opponent = candidate;
+        break;
+      }
+    }
+    if (player.ws.readyState !== 1) return;
+    if (!available(player)) return error(player, 'Finish your current activity first.');
     if (!opponent) return error(player, 'That player needs to be signed in and available on the Ranked tab.');
 
     player.lastInvitationAt = now;
@@ -142,7 +158,7 @@ export function createRanked(accounts, secure) {
     send(opponent, { type: 'invited', id: invitation.id, username: player.username });
   }
 
-  function respondToInvitation(player, msg, now) {
+  async function respondToInvitation(player, msg) {
     const invitation = invitations.get(player.id);
     if (!invitation || invitation.id !== msg.id) return error(player, 'That challenge is no longer available.');
     if (msg.type === 'cancelInvitation' && invitation.from === player) {
@@ -152,11 +168,13 @@ export function createRanked(accounts, secure) {
     if (msg.type === 'declineInvitation') return closeInvitation(invitation, 'Challenge declined.');
     if (msg.type !== 'acceptInvitation') return error(player, 'That invitation action is unavailable.');
     const { from } = invitation;
-    if (from.ws.readyState !== 1 || !accounts.authenticate(from.sessionHash)) {
+    const challengerAccount = await accounts.authenticate(from.sessionHash);
+    if (invitations.get(player.id) !== invitation) return;
+    if (player.ws.readyState !== 1 || from.ws.readyState !== 1 || !challengerAccount) {
       return closeInvitation(invitation, 'The challenger is no longer available.');
     }
     closeInvitation(invitation);
-    startMatch(from, player, false, now);
+    startMatch(from, player, 'friendly', performance.now());
   }
 
   function showScramble(match, now) {
@@ -166,17 +184,21 @@ export function createRanked(accounts, secure) {
     for (const participant of match.players) send(participant, { type: 'scramble', scramble });
   }
 
-  function startMatch(first, second, ranked, now) {
-    const match = { id: randomUUID(), players: [first, second], ranked, timer: null, scrambleAt: null };
+  function startMatch(first, second, mode, now) {
+    const ranked = mode === 'ranked';
+    const match = { id: randomUUID(), players: [first, second], ranked, timer: null, scrambleAt: null, settlement: null };
     matches.add(match);
     match.players.forEach((participant, i) => {
-      active.add(participant.id);
+      active.set(participant.id, participant);
       participant.match = match;
       participant.passedAt = null;
       participant.startedAt = null;
       participant.finishedMs = null;
       const opponent = match.players[1 - i];
-      if (!ranked) return send(participant, { type: 'friendlyMatch', opponent: opponent.username });
+      if (!ranked) return send(participant, {
+        type: mode === 'unranked' ? 'unrankedMatch' : 'friendlyMatch',
+        opponent: opponent.username,
+      });
       participant.direction = DIRECTIONS[randomInt(DIRECTIONS.length)];
       send(participant, {
         type: 'challenged',
@@ -189,13 +211,14 @@ export function createRanked(accounts, secure) {
     else showScramble(match, now);
   }
 
-  function complete(match) {
+  async function complete(match) {
+    clearTimeout(match.timer);
     const [first, second] = match.players;
     const firstScore = first.finishedMs === second.finishedMs ? 0.5 : Number(first.finishedMs < second.finishedMs);
     try {
       const updated = match.ranked
-        ? accounts.rateMatch(match.id, first.id, second.id, firstScore)
-        : [accounts.profile(first.id), accounts.profile(second.id)];
+        ? await accounts.rateMatch(match.id, first.id, second.id, firstScore)
+        : await Promise.all([accounts.profile(first.id), accounts.profile(second.id)]);
       closeMatch(match);
       [first, second].forEach((player, i) => send(player, {
         type: 'result',
@@ -213,13 +236,22 @@ export function createRanked(accounts, secure) {
   }
 
   function handle(player, msg, now, account) {
-    if (msg.type === 'queue') return enqueue(player, account);
+    if (msg.type === 'queue') return enqueue(player, account, 'ranked');
+    if (msg.type === 'queueUnranked') return enqueue(player, account, 'unranked');
     if (msg.type === 'invite') return invite(player, msg.username, now);
     if (['acceptInvitation', 'declineInvitation', 'cancelInvitation'].includes(msg.type)) {
-      return respondToInvitation(player, msg, now);
+      return respondToInvitation(player, msg);
     }
 
     const match = player.match;
+    if (match?.settlement) return;
+    if (msg.type === 'switchUnranked') {
+      if (match && (!match.ranked || player.startedAt !== null)) {
+        return error(player, 'Leave the current match first.');
+      }
+      if (match) closeMatch(match, 'A player switched to unranked. Elo was unchanged.');
+      return enqueue(player, account, 'unranked');
+    }
     if (msg.type === 'leave') {
       if (match) return closeMatch(match, 'A player left the match. Elo was unchanged.');
       removeFromQueue(player);
@@ -231,7 +263,7 @@ export function createRanked(accounts, secure) {
       if (msg.direction !== player.direction) return error(player, 'Pass the current camera check.');
       player.passedAt ??= now;
       if (match.players.every((participant) => participant.passedAt !== null)) {
-        showScramble(match, now);
+        showScramble(match, performance.now());
       }
       return;
     }
@@ -254,20 +286,22 @@ export function createRanked(accounts, secure) {
       }
       player.finishedMs = elapsedMs;
       send(player, { type: 'submitted' });
-      if (match.players.every((participant) => participant.finishedMs !== null)) complete(match);
+      if (match.players.every((participant) => participant.finishedMs !== null)) match.settlement = complete(match);
       return;
     }
     return error(player, 'That action is unavailable at this stage of the match.');
   }
 
   wss.on('connection', (ws, account, sessionHash) => {
-    const player = { ws, id: account.id, username: account.username, sessionHash, match: null, lastInvitationAt: -Infinity };
+    const player = { ws, id: account.id, username: account.username, sessionHash, queue: null, match: null, lastInvitationAt: -Infinity };
     const usernameKey = player.username.toLowerCase();
     const connections = online.get(usernameKey) ?? new Set();
     connections.add(player);
     online.set(usernameKey, connections);
     let alive = true;
     let count = 0;
+    let pending = 0;
+    let messages = Promise.resolve();
     let windowStart = performance.now();
     ws.on('pong', () => { alive = true; });
     const heartbeat = setInterval(() => {
@@ -286,7 +320,11 @@ export function createRanked(accounts, secure) {
         closeInvitation(invitation, 'A player disconnected.');
       }
       removeFromQueue(player);
-      if (player.match) closeMatch(player.match, 'A player disconnected. Elo was unchanged.');
+      if (player.match) {
+        if (!player.match.settlement) closeMatch(player.match, 'A player disconnected. Elo was unchanged.');
+      } else if (active.get(player.id) === player) {
+        active.delete(player.id);
+      }
     });
     ws.on('message', (data) => {
       const now = performance.now();
@@ -294,9 +332,7 @@ export function createRanked(accounts, secure) {
         windowStart = now;
         count = 0;
       }
-      if (++count > 30) return ws.close(1008, 'Rate limit exceeded');
-      const currentAccount = accounts.authenticate(sessionHash);
-      if (!currentAccount) return ws.close(1008, 'Sign in again');
+      if (++count > 30 || pending >= 30) return ws.close(1008, 'Rate limit exceeded');
       let msg;
       try {
         msg = JSON.parse(data.toString());
@@ -304,21 +340,41 @@ export function createRanked(accounts, secure) {
         return error(player, 'Invalid ranked message.');
       }
       if (!msg || typeof msg.type !== 'string') return error(player, 'Invalid ranked message.');
-      handle(player, msg, now, currentAccount);
+      pending++;
+      messages = messages.then(async () => {
+        if (ws.readyState !== 1) return;
+        const currentAccount = await accounts.authenticate(sessionHash);
+        if (ws.readyState !== 1) return;
+        if (!currentAccount) return ws.close(1008, 'Sign in again');
+        await handle(player, msg, now, currentAccount);
+      }).catch(() => {
+        ws.close(1011, 'Account storage temporarily unavailable');
+      }).finally(() => { pending--; });
     });
   });
 
   return {
-    upgrade(req, socket, head) {
+    async upgrade(req, socket, head) {
       const sessionHash = accounts.getSessionHash(req);
-      const account = sameOrigin(req, secure) && accounts.authenticate(sessionHash);
+      let account;
+      try {
+        account = sameOrigin(req, secure) && await accounts.authenticate(sessionHash);
+      } catch {
+        return socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+      }
+      if (socket.destroyed) return;
       if (!account) return socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, account, sessionHash));
     },
     async close() {
-      for (const match of matches) closeMatch(match);
+      const awaiting = [];
+      for (const match of matches) {
+        if (match.settlement) awaiting.push(match.settlement);
+        else closeMatch(match);
+      }
       for (const ws of wss.clients) ws.terminate();
       await new Promise((resolve) => wss.close(resolve));
+      await Promise.allSettled(awaiting);
     },
   };
 }

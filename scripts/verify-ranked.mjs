@@ -186,6 +186,40 @@ try {
   const [declineNotice] = await Promise.all([far.receive('invitationClosed'), edge.receive('invitationClosed')]);
   assert.equal(declineNotice.message, 'Challenge declined.');
 
+  edge.send('queueUnranked');
+  assert.equal((await edge.receive('queued')).mode, 'unranked');
+  host.send('queue');
+  assert.equal((await host.receive('queued')).mode, 'ranked');
+  guest.send('queue');
+  await guest.receive('queued');
+  const [rankedHost] = await Promise.all([host.receive('challenged'), guest.receive('challenged')]);
+  assert.equal(rankedHost.opponent, 'RankedGuest');
+  edge.send('leave');
+  await edge.receive('cancelled');
+  far.send('queueUnranked');
+  assert.equal((await far.receive('queued')).rating, 151);
+  host.send('switchUnranked');
+  await host.receive('cancelled');
+  const rankedCancellation = await guest.receive('cancelled');
+  assert.match(rankedCancellation.message, /switched to unranked/);
+  assert.equal((await host.receive('queued')).mode, 'unranked');
+  const [unrankedHost, unrankedGuest] = await Promise.all([host.receive('unrankedMatch'), far.receive('unrankedMatch')]);
+  assert.equal(unrankedHost.opponent, 'FarPlayer');
+  assert.equal(unrankedGuest.opponent, 'RankedHost');
+  const [unrankedScramble, farScramble] = await Promise.all([host.receive('scramble'), far.receive('scramble')]);
+  assert.equal(unrankedScramble.scramble, farScramble.scramble);
+  host.send('start');
+  far.send('start');
+  await delay(100);
+  host.send('finish');
+  far.send('finish');
+  const [unrankedResult, unrankedFarResult] = await Promise.all([host.receive('result'), far.receive('result')]);
+  assert.equal(unrankedResult.ranked, false);
+  assert.equal(unrankedResult.ratingDelta, 0);
+  assert.deepEqual(unrankedResult.account, friendlyResult.account);
+  assert.deepEqual(unrankedFarResult.account, farResult.account);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM ranked_matches').get().count, 0);
+
   let startedAt = await startMatch(host, guest);
   await delay(2250);
   host.send('finish', { metrics: cameraMetrics(startedAt) });
@@ -219,7 +253,7 @@ try {
   const loginCookie = login.cookie.split(';')[0];
   assert.equal((await account('/logout', { cookie: loginCookie })).status, 200);
   assert.equal((await account('', { cookie: loginCookie })).data.account, null);
-  console.log('ALL FRIENDLY DUEL, RANKED MATCHMAKING, ACCOUNT, AND ELO CHECKS PASSED');
+  console.log('ALL DUEL, MATCHMAKING, ACCOUNT, AND ELO CHECKS PASSED');
 } finally {
   for (const ws of clients) ws.terminate();
   if (server) await server.close();

@@ -135,13 +135,13 @@ export async function startServer(port = Number(process.env.PORT) || 8787, optio
     },
   }) : notFound;
 
-  const { accountDb, secure = process.env.NODE_ENV === 'production' } = options;
+  const { accountDb, accountUrl, accountToken, secure = process.env.NODE_ENV === 'production' } = options;
   let accounts;
   let ranked;
-  if (accountDb) {
+  if (accountDb || accountUrl) {
     const { openAccounts } = await import('./accounts.mjs');
     const { createRanked } = await import('./ranked.mjs');
-    accounts = openAccounts(accountDb, secure);
+    accounts = await openAccounts({ accountDb, accountUrl, accountToken, secure });
     ranked = createRanked(accounts, secure);
   }
 
@@ -150,7 +150,7 @@ export async function startServer(port = Number(process.env.PORT) || 8787, optio
     if (path === '/api/account' || path.startsWith('/api/account/')) {
       if (!accounts) {
         res.writeHead(503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify({ error: 'Accounts and ranked duels are unavailable on this host.' }));
+        res.end(JSON.stringify({ error: 'Account play is unavailable right now. You can still join a casual duel.' }));
         return;
       }
       void accounts.handle(req, res, path).catch((err) => {
@@ -391,7 +391,7 @@ export async function startServer(port = Number(process.env.PORT) || 8787, optio
       await new Promise((resolve) => wss.close(resolve));
       await ranked?.close();
       await new Promise((resolve) => httpServer.close(resolve));
-      accounts?.close();
+      await accounts?.close();
     },
   };
 }
@@ -399,13 +399,16 @@ export async function startServer(port = Number(process.env.PORT) || 8787, optio
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
   const secure = process.env.NODE_ENV === 'production';
-  const accountDb = process.env.ENGINECUBE_ACCOUNT_DB || (secure ? undefined : resolve('.data/enginecube.sqlite'));
+  const accountUrl = process.env.TURSO_DATABASE_URL;
+  const accountToken = process.env.TURSO_AUTH_TOKEN;
+  const accountDb = accountUrl ? undefined :
+    process.env.ENGINECUBE_ACCOUNT_DB || (secure ? undefined : resolve('.data/enginecube.sqlite'));
   if (accountDb) {
     if (!isAbsolute(accountDb)) throw new Error('ENGINECUBE_ACCOUNT_DB must be an absolute file path.');
     // A production path must point into an existing persistent mount.
     if (!secure) mkdirSync(dirname(accountDb), { recursive: true });
   }
-  const server = await startServer(undefined, { accountDb, secure });
+  const server = await startServer(undefined, { accountDb, accountUrl, accountToken, secure });
   console.log(`EngineCube listening on port ${server.port}`);
   process.once('SIGTERM', () => void server.close());
 }

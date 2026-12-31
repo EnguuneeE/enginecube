@@ -1,6 +1,7 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
+import { createClient } from '@libsql/client/web';
 
 const derive = promisify(scrypt);
 const COOKIE = 'enginecube_session';
@@ -11,6 +12,8 @@ const PREVIOUS_START_RATING = 1200;
 const HASH_OPTIONS = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
 const tokenHash = (token) => createHash('sha256').update(token).digest('hex');
 const publicAccount = (row) => ({ username: row.username, rating: row.rating, games: row.games });
+const execute = (db, sql, ...args) => db.execute({ sql, args });
+const get = async (db, sql, ...args) => (await execute(db, sql, ...args)).rows[0];
 
 export function sameOrigin(req, secure) {
   const scheme = secure ? 'https' : 'http';
@@ -23,6 +26,66 @@ export function accountResponse(res, status, body) {
     'Cache-Control': 'no-store',
   });
   res.end(JSON.stringify(body));
+}
+
+function openLocalDatabase(filename) {
+  const sqlite = new DatabaseSync(filename);
+  sqlite.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+  let pending = Promise.resolve();
+  function serialize(work) {
+    const result = pending.then(work);
+    pending = result.catch(() => {});
+    return result;
+  }
+  const connection = {
+    execute(statement) {
+      const { sql, args = [] } = typeof statement === 'string' ? { sql: statement } : statement;
+      return { rows: sqlite.prepare(sql).all(...args) };
+    },
+    batch(statements) { return statements.map((statement) => connection.execute(statement)); },
+  };
+  const write = (work) => serialize(async () => {
+    sqlite.exec('BEGIN IMMEDIATE');
+    try {
+      const result = await work(connection);
+      sqlite.exec('COMMIT');
+      return result;
+    } catch (error) {
+      sqlite.exec('ROLLBACK');
+      throw error;
+    }
+  });
+  return {
+    execute: (statement) => serialize(() => connection.execute(statement)),
+    batch: (statements) => write(() => connection.batch(statements)),
+    write,
+    async close() {
+      await pending;
+      sqlite.close();
+    },
+  };
+}
+
+function openHostedDatabase(url, authToken) {
+  const client = createClient({ url, authToken, tls: true });
+  return {
+    execute: (statement) => client.execute(statement),
+    batch: (statements) => client.batch(statements, 'write'),
+    async write(work) {
+      const tx = await client.transaction('write');
+      try {
+        const result = await work(tx);
+        await tx.commit();
+        return result;
+      } catch (error) {
+        await tx.rollback().catch(() => {});
+        throw error;
+      } finally {
+        tx.close();
+      }
+    },
+    close: () => client.close(),
+  };
 }
 
 async function readCredentials(req) {
@@ -45,67 +108,42 @@ async function readCredentials(req) {
   }
 }
 
-export function openAccounts(filename, secure) {
-  const db = new DatabaseSync(filename);
-  db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS accounts (
+export async function openAccounts({ accountDb, accountUrl, accountToken, secure }) {
+  const remote = Boolean(accountUrl);
+  if (remote) {
+    const url = new URL(accountUrl);
+    if (!['https:', 'libsql:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || !accountToken) {
+      throw new Error('Hosted accounts require a TLS database URL and a separate auth token.');
+    }
+  }
+  const db = remote ? openHostedDatabase(accountUrl, accountToken) : openLocalDatabase(accountDb);
+  try {
+    await db.batch([`CREATE TABLE IF NOT EXISTS accounts (
       id INTEGER PRIMARY KEY,
       username TEXT NOT NULL COLLATE NOCASE UNIQUE,
       salt TEXT NOT NULL,
       password_hash TEXT NOT NULL,
       rating INTEGER NOT NULL DEFAULT ${MIN_RATING},
       games INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS sessions (
+    )`, `CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
       account_id INTEGER NOT NULL REFERENCES accounts(id),
       expires_at INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
-    CREATE TABLE IF NOT EXISTS ranked_matches (
+    )`, 'CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at)', `CREATE TABLE IF NOT EXISTS ranked_matches (
       id TEXT PRIMARY KEY,
       first_id INTEGER NOT NULL REFERENCES accounts(id),
       second_id INTEGER NOT NULL REFERENCES accounts(id),
       first_score REAL NOT NULL,
       delta INTEGER NOT NULL,
-      completed_at INTEGER NOT NULL
-    );
-  `);
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    if (db.prepare('PRAGMA user_version').get().user_version === 0) {
-      // Keep progress relative to the former starting rating and apply the new floor.
-      db.prepare('UPDATE accounts SET rating = MAX(?, rating - ?)')
-        .run(MIN_RATING, PREVIOUS_START_RATING - MIN_RATING);
-      db.exec(`
-        ALTER TABLE ranked_matches ADD COLUMN second_delta INTEGER NOT NULL DEFAULT 0;
-        UPDATE ranked_matches SET second_delta = -delta;
-        PRAGMA user_version = 1;
-      `);
-    }
-    db.exec('COMMIT');
+      completed_at INTEGER NOT NULL,
+      second_delta INTEGER NOT NULL DEFAULT 0
+    )`]);
+    if (!remote) await migrateLocalAccounts(db);
   } catch (error) {
-    db.exec('ROLLBACK');
-    db.close();
+    await db.close();
     throw error;
   }
-  const byId = db.prepare('SELECT id, username, rating, games FROM accounts WHERE id = ?');
-  const byName = db.prepare('SELECT * FROM accounts WHERE username = ?');
-  const insertAccount = db.prepare('INSERT INTO accounts (username, salt, password_hash, rating) VALUES (?, ?, ?, ?)');
-  const insertSession = db.prepare('INSERT INTO sessions VALUES (?, ?, ?)');
-  const deleteSession = db.prepare('DELETE FROM sessions WHERE token_hash = ?');
-  const expireSessions = db.prepare('DELETE FROM sessions WHERE expires_at <= ?');
-  const sessionAccount = db.prepare(`
-    SELECT accounts.id, username, rating, games FROM sessions
-    JOIN accounts ON accounts.id = sessions.account_id
-    WHERE token_hash = ? AND expires_at > ?
-  `);
-  const insertMatch = db.prepare(`
-    INSERT INTO ranked_matches (id, first_id, second_id, first_score, delta, completed_at, second_delta)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `);
-  const updateRating = db.prepare('UPDATE accounts SET rating = ?, games = games + 1 WHERE id = ?');
+  const byId = (client, id) => get(client, 'SELECT id, username, rating, games FROM accounts WHERE id = ?', id);
   const limits = new Map();
   let nextSweep = 0;
   let pendingHashes = 0;
@@ -118,7 +156,10 @@ export function openAccounts(filename, secure) {
   }
 
   function authenticate(hash) {
-    return hash ? sessionAccount.get(hash, Date.now()) : undefined;
+    if (!hash) return;
+    return get(db, `SELECT accounts.id, username, rating, games FROM sessions
+      JOIN accounts ON accounts.id = sessions.account_id
+      WHERE token_hash = ? AND expires_at > ?`, hash, Date.now());
   }
 
   function setCookie(res, token, maxAge) {
@@ -131,7 +172,9 @@ export function openAccounts(filename, secure) {
     if (now >= nextSweep) {
       nextSweep = now + WINDOW_MS;
       for (const [key, limit] of limits) if (limit.until <= now) limits.delete(key);
-      expireSessions.run(now);
+      void execute(db, 'DELETE FROM sessions WHERE expires_at <= ?', now).catch(() => {
+        console.error('Unable to remove expired account sessions.');
+      });
     }
     const ip = req.socket.remoteAddress ?? 'unknown';
     for (const [key, maxAttempts] of [['address:' + ip, 40], ['name:' + name.toLowerCase(), 8]]) {
@@ -149,14 +192,14 @@ export function openAccounts(filename, secure) {
   async function handle(req, res, path) {
     const current = getSessionHash(req);
     if (req.method === 'GET' && path === '/api/account') {
-      const account = authenticate(current);
+      const account = await authenticate(current);
       return accountResponse(res, 200, { account: account ? publicAccount(account) : null });
     }
     if (req.method !== 'POST' || !sameOrigin(req, secure)) {
       return accountResponse(res, 403, { error: 'Open the account page directly to continue.' });
     }
     if (path === '/api/account/logout') {
-      if (current) deleteSession.run(current);
+      if (current) await execute(db, 'DELETE FROM sessions WHERE token_hash = ?', current);
       setCookie(res, '', 0);
       return accountResponse(res, 200, { account: null });
     }
@@ -173,11 +216,11 @@ export function openAccounts(filename, secure) {
     }
 
     const registering = path.endsWith('/register');
-    const existing = byName.get(name);
-    const salt = registering ? randomBytes(16).toString('hex') : existing?.salt ?? fallbackSalt;
     pendingHashes++;
-    let hash;
+    let hash, existing, salt;
     try {
+      if (!registering) existing = await get(db, 'SELECT * FROM accounts WHERE username = ?', name);
+      salt = registering ? randomBytes(16).toString('hex') : existing?.salt ?? fallbackSalt;
       hash = await derive(password, salt, 64, HASH_OPTIONS);
     } finally {
       pendingHashes--;
@@ -185,48 +228,63 @@ export function openAccounts(filename, secure) {
 
     let account = existing;
     if (registering) {
-      if (byName.get(name)) return accountResponse(res, 409, { error: 'That username is already taken.' });
-      const inserted = insertAccount.run(name, salt, hash.toString('hex'), MIN_RATING);
-      account = byId.get(inserted.lastInsertRowid);
+      account = await get(db, `INSERT INTO accounts (username, salt, password_hash, rating) VALUES (?, ?, ?, ?)
+        ON CONFLICT(username) DO NOTHING RETURNING id, username, rating, games`, name, salt, hash.toString('hex'), MIN_RATING);
+      if (!account) return accountResponse(res, 409, { error: 'That username is already taken.' });
     } else {
       const expected = existing ? Buffer.from(existing.password_hash, 'hex') : fallbackHash;
       if (!timingSafeEqual(expected, hash) || !existing) {
         return accountResponse(res, 401, { error: 'Username or password is incorrect.' });
       }
     }
-    if (current) deleteSession.run(current);
     const token = randomBytes(32).toString('hex');
-    insertSession.run(tokenHash(token), account.id, Date.now() + SESSION_MS);
+    const sessions = [{ sql: 'INSERT INTO sessions VALUES (?, ?, ?)', args: [tokenHash(token), account.id, Date.now() + SESSION_MS] }];
+    if (current) sessions.push({ sql: 'DELETE FROM sessions WHERE token_hash = ?', args: [current] });
+    await db.batch(sessions);
     setCookie(res, token, SESSION_MS / 1000);
     return accountResponse(res, 200, { account: publicAccount(account) });
   }
 
   function rateMatch(id, firstId, secondId, firstScore) {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const first = byId.get(firstId);
-      const second = byId.get(secondId);
+    return db.write(async (tx) => {
+      const first = await byId(tx, firstId);
+      const second = await byId(tx, secondId);
       const expected = 1 / (1 + 10 ** ((second.rating - first.rating) / 400));
       const delta = Math.round(32 * (firstScore - expected));
       const firstRating = Math.max(MIN_RATING, first.rating + delta);
       const secondRating = Math.max(MIN_RATING, second.rating - delta);
-      insertMatch.run(
-        id, firstId, secondId, firstScore, firstRating - first.rating, Date.now(), secondRating - second.rating
-      );
-      updateRating.run(firstRating, firstId);
-      updateRating.run(secondRating, secondId);
-      const result = [publicAccount(byId.get(firstId)), publicAccount(byId.get(secondId))];
-      db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
+      await tx.batch([
+        {
+          sql: `INSERT INTO ranked_matches (id, first_id, second_id, first_score, delta, completed_at, second_delta)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          args: [id, firstId, secondId, firstScore, firstRating - first.rating, Date.now(), secondRating - second.rating],
+        },
+        { sql: 'UPDATE accounts SET rating = ?, games = games + 1 WHERE id = ?', args: [firstRating, firstId] },
+        { sql: 'UPDATE accounts SET rating = ?, games = games + 1 WHERE id = ?', args: [secondRating, secondId] },
+      ]);
+      return [publicAccount({ ...first, rating: firstRating, games: first.games + 1 }),
+        publicAccount({ ...second, rating: secondRating, games: second.games + 1 })];
+    });
   }
 
   return {
     authenticate, getSessionHash, handle, rateMatch,
-    profile: (id) => publicAccount(byId.get(id)),
+    profile: async (id) => publicAccount(await byId(db, id)),
     close: () => db.close(),
   };
+}
+
+function migrateLocalAccounts(db) {
+  return db.write(async (tx) => {
+    if ((await get(tx, 'PRAGMA user_version')).user_version === 0) {
+      // Move legacy ratings to the current starting scale once.
+      await execute(tx, 'UPDATE accounts SET rating = MAX(?, rating - ?)', MIN_RATING, PREVIOUS_START_RATING - MIN_RATING);
+      const columns = (await tx.execute('PRAGMA table_info(ranked_matches)')).rows;
+      if (!columns.some((column) => column.name === 'second_delta')) {
+        await tx.execute('ALTER TABLE ranked_matches ADD COLUMN second_delta INTEGER NOT NULL DEFAULT 0');
+        await tx.execute('UPDATE ranked_matches SET second_delta = -delta');
+      }
+      await tx.execute('PRAGMA user_version = 1');
+    }
+  });
 }

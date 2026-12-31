@@ -49,7 +49,7 @@ const GUIDE_STEPS: { tab: Tab; tabLabel: string; title: string; description: str
     tab: 'ranked',
     tabLabel: 'Ranked',
     title: 'Play your first ranked match',
-    description: 'Sign in on the Ranked tab and select Find match. You start at 100 Elo, and matchmaking looks for someone within 50 Elo. Pass the camera check and race on the same 3×3 scramble. Your rating updates after both solves pass the ranked checks and never drops below 100.',
+    description: 'Sign in on the Ranked tab and select Find ranked match. You start at 100 Elo, and matchmaking looks for someone within 50 Elo. Pass the camera check and race on the same 3×3 scramble. Select Play unranked to find an opponent without a camera or an Elo change.',
   },
 ];
 
@@ -482,7 +482,7 @@ export function App() {
 
         {tab === 'ranked' && (
           <main className="duel-main">
-            <RankedDuel />
+            <RankedDuel onOpenDuels={() => setTab('duel')} />
           </main>
         )}
 

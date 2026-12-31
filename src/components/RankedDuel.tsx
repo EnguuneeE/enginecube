@@ -10,12 +10,15 @@ interface Account {
   games: number;
 }
 
+type QueueMode = 'ranked' | 'unranked';
+type MatchMode = QueueMode | 'friendly';
+
 type RankedEvent =
-  | { type: 'queued'; rating: number }
+  | { type: 'queued'; mode: QueueMode; rating: number }
   | { type: 'challenged'; direction: LivenessDirection; opponent: string; opponentRating: number }
   | { type: 'invited' | 'invitationSent'; id: string; username: string }
   | { type: 'invitationClosed'; id: string; message: string }
-  | { type: 'friendlyMatch'; opponent: string }
+  | { type: 'friendlyMatch' | 'unrankedMatch'; opponent: string }
   | { type: 'scramble'; scramble: string }
   | { type: 'submitted' }
   | { type: 'cancelled' | 'error'; message: string }
@@ -39,7 +42,7 @@ async function accountRequest(action = '', credentials?: { username: string; pas
   return data.account as Account | null;
 }
 
-export function RankedDuel() {
+export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
   const [account, setAccount] = useState<Account | null>(null);
   const [loading, setLoading] = useState(true);
   const [available, setAvailable] = useState(true);
@@ -54,7 +57,7 @@ export function RankedDuel() {
   const [notice, setNotice] = useState('');
   const [invitedBy] = useState(readChallengeInvite);
   const [showInviteLink, setShowInviteLink] = useState(false);
-  const [friendly, setFriendly] = useState(false);
+  const [mode, setMode] = useState<MatchMode>('ranked');
   const [opponent, setOpponent] = useState<{ username: string; rating?: number } | null>(null);
   const [direction, setDirection] = useState<LivenessDirection>('left');
   const [passed, setPassed] = useState(false);
@@ -65,7 +68,7 @@ export function RankedDuel() {
   const startedAt = useRef(0);
   const metrics = useRef<CameraMetricsSummary | null>(null);
   const claimStage = useRef<Stage>('lobby');
-  const inCamera = !friendly && (stage === 'challenge' || stage === 'scramble' || stage === 'running');
+  const inCamera = mode === 'ranked' && (stage === 'challenge' || stage === 'scramble' || stage === 'running');
   const username = account?.username;
 
   const go = useCallback((next: Stage) => {
@@ -184,11 +187,13 @@ export function RankedDuel() {
       const message = JSON.parse(data) as RankedEvent;
       switch (message.type) {
         case 'queued':
+          setMode(message.mode);
           setAccount((current) => current ? { ...current, rating: message.rating } : null);
           go('queued');
           break;
         case 'challenged':
         case 'friendlyMatch':
+        case 'unrankedMatch':
           setError('');
           setNotice('');
           setInvitation(null);
@@ -196,11 +201,12 @@ export function RankedDuel() {
           setPassed(false);
           setElapsedMs(0);
           metrics.current = null;
-          setFriendly(message.type === 'friendlyMatch');
-          if (message.type === 'friendlyMatch') {
+          if (message.type !== 'challenged') {
+            setMode(message.type === 'unrankedMatch' ? 'unranked' : 'friendly');
             setOpponent({ username: message.opponent });
             break;
           }
+          setMode('ranked');
           setOpponent({ username: message.opponent, rating: message.opponentRating });
           setDirection(message.direction);
           go('challenge');
@@ -244,10 +250,14 @@ export function RankedDuel() {
     };
   }, [connectionAttempt, go, username]);
 
-  function findMatch() {
-    if (claimStage.current !== 'lobby' || !send({ type: 'queue' })) return;
+  function findMatch(nextMode: QueueMode) {
+    const current = claimStage.current;
+    if (current !== 'lobby' && (current !== 'challenge' || nextMode !== 'unranked')) return;
+    const type = nextMode === 'ranked' ? 'queue' : current === 'challenge' ? 'switchUnranked' : 'queueUnranked';
+    if (!send({ type })) return;
     setError('');
     setNotice('');
+    setMode(nextMode);
     go('queued');
   }
 
@@ -286,17 +296,20 @@ export function RankedDuel() {
   return (
     <section className="duel-card ranked-card" aria-labelledby="ranked-title">
       <div className="duel-setup-head">
-        <h2 id="ranked-title">{friendly && stage !== 'lobby' ? 'Friendly 3×3 duel' : 'Ranked 3×3'}</h2>
+        <h2 id="ranked-title">
+          {stage === 'lobby' || mode === 'ranked' ? 'Ranked 3×3' : mode === 'friendly' ? 'Friendly 3×3 duel' : 'Unranked 3×3 duel'}
+        </h2>
       </div>
       {error && <p className="online-error" role="alert">{error}</p>}
       {account && notice && <p role="status">{notice}</p>}
       {loading && <p role="status">Loading account…</p>}
       {!loading && !available && (
-        <div className="row-gap-xs">
+        <div className="row-gap-xs room-actions">
           <button className="btn-sm" onClick={() => {
             setError('');
             setAccountAttempt((attempt) => attempt + 1);
           }}>Try again</button>
+          <button className="btn-sm" onClick={onOpenDuels}>Open casual duels</button>
         </div>
       )}
       {!loading && available && !account && invitedBy && (
@@ -362,9 +375,12 @@ export function RankedDuel() {
           )}
           {stage === 'lobby' && (
             <>
-              <p className="muted">Matchmaking pairs you with a player within 50 Elo. Both players must pass the camera and solve checks for Elo to update.</p>
-              <div className="row-gap-xs">
-                <button className="btn-sm primary" disabled={busy || connection !== 'open' || Boolean(invitation)} onClick={findMatch}>Find match</button>
+              <p className="muted">Ranked play requires a camera and pairs you with someone within 50 Elo. Unranked play works without a camera and leaves Elo unchanged.</p>
+              <div className="row-gap-xs room-actions">
+                <button className="btn-sm primary" disabled={busy || connection !== 'open' || Boolean(invitation)}
+                  onClick={() => findMatch('ranked')}>Find ranked match</button>
+                <button className="btn-sm" disabled={busy || connection !== 'open' || Boolean(invitation)}
+                  onClick={() => findMatch('unranked')}>Play unranked</button>
               </div>
               <form className="duel-field" onSubmit={challengePlayer}>
                 <label className="detail-label" htmlFor="friendly-opponent">Challenge a player</label>
@@ -388,9 +404,14 @@ export function RankedDuel() {
               )}
             </>
           )}
-          {stage === 'queued' && <p role="status">Looking for an opponent within 50 Elo…</p>}
+          {stage === 'queued' && <p role="status">{mode === 'ranked' ? 'Looking for an opponent within 50 Elo…' : 'Looking for an unranked opponent…'}</p>}
           {stage === 'challenge' && (
-            <p role="status">{passed ? 'Camera check passed. Waiting for your opponent.' : 'Pass the camera check to reveal the scramble.'}</p>
+            <>
+              <p role="status">{passed ? 'Camera check passed. Waiting for your opponent.' : 'Pass the camera check to reveal the scramble.'}</p>
+              <div className="row-gap-xs">
+                <button className="btn-sm" onClick={() => findMatch('unranked')}>Play unranked</button>
+              </div>
+            </>
           )}
           {(stage === 'scramble' || stage === 'running') && (
             <>

@@ -1,6 +1,6 @@
 # Create a Render Blueprint from this repository. Open the resulting web service URL to play.
-# To enable accounts, attach persistent storage and set ENGINECUBE_ACCOUNT_DB to an
-# absolute SQLite file path inside the mount, for example /var/data/enginecube.sqlite.
+# To enable accounts on Free, set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in the dashboard.
+# For a service with a persistent disk, set ENGINECUBE_ACCOUNT_DB to a file on that disk.
 services:
   - type: web
     name: enginecube-server
