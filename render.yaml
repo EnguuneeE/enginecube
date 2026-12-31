@@ -1,4 +1,6 @@
 # Create a Render Blueprint from this repository. Open the resulting web service URL to play.
+# To enable accounts, attach persistent storage and set ENGINECUBE_ACCOUNT_DB to an
+# absolute SQLite file path inside the mount, for example /var/data/enginecube.sqlite.
 services:
   - type: web
     name: enginecube-server

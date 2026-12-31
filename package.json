@@ -5,13 +5,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "verify": "npx tsx scripts/verify-engine.ts",
     "verify:duel": "npx tsx scripts/verify-duel.ts",
     "verify:anticheat": "npx tsx scripts/verify-anticheat.ts",
     "server": "node server/server.mjs",
-    "verify:server": "node scripts/verify-server.mjs"
+    "verify:server": "node scripts/verify-server.mjs",
+    "verify:ranked": "node scripts/verify-ranked.mjs"
   },
   "dependencies": {
     "react": "19.0.0",

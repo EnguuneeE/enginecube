@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { createServer as createHttpServer } from 'node:http';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import sirv from 'sirv';
@@ -92,6 +93,13 @@ function validReveal(reveal) {
     if (typeof m !== 'object') return false;
     if (!Number.isFinite(m.coverage) || m.coverage < 0 || m.coverage > 1) return false;
     if (!Number.isFinite(m.darkRatio) || m.darkRatio < 0 || m.darkRatio > 1) return false;
+    if (!Number.isInteger(m.samples) || m.samples < 0 || m.samples > 40000) return false;
+    if (!Number.isInteger(m.droppedFrames) || m.droppedFrames < 0 || m.droppedFrames > 40000) return false;
+    if (!Number.isFinite(m.longestStillGapMs) || m.longestStillGapMs < 0 || m.longestStillGapMs > 3600000) return false;
+    if (m.frameHash != null && (typeof m.frameHash !== 'string' || !/^[0-9a-f]{16}$/.test(m.frameHash))) return false;
+    if (m.lumaStd != null && (!Number.isFinite(m.lumaStd) || m.lumaStd < 0 || m.lumaStd > 128)) return false;
+    if (m.staticRatio != null && (!Number.isFinite(m.staticRatio) || m.staticRatio < 0 || m.staticRatio > 1)) return false;
+    if (m.livenessPassed != null && typeof m.livenessPassed !== 'boolean') return false;
   }
   return true;
 }
@@ -110,7 +118,7 @@ function cleanName(name) {
   return typeof name === 'string' ? name.trim().slice(0, 24) : '';
 }
 
-export async function startServer(port = Number(process.env.PORT) || 8787) {
+export async function startServer(port = Number(process.env.PORT) || 8787, options = {}) {
   const rooms = new Map();
   const hasApp = existsSync(APP_ENTRY);
   if (!hasApp && process.env.VITE_SAME_ORIGIN_RELAY === 'true') {
@@ -127,7 +135,31 @@ export async function startServer(port = Number(process.env.PORT) || 8787) {
     },
   }) : notFound;
 
+  const { accountDb, secure = process.env.NODE_ENV === 'production' } = options;
+  let accounts;
+  let ranked;
+  if (accountDb) {
+    const { openAccounts } = await import('./accounts.mjs');
+    const { createRanked } = await import('./ranked.mjs');
+    accounts = openAccounts(accountDb, secure);
+    ranked = createRanked(accounts, secure);
+  }
+
   const httpServer = createHttpServer((req, res) => {
+    const path = req.url.split('?')[0];
+    if (path === '/api/account' || path.startsWith('/api/account/')) {
+      if (!accounts) {
+        res.writeHead(503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ error: 'Accounts and ranked duels are unavailable on this host.' }));
+        return;
+      }
+      void accounts.handle(req, res, path).catch((err) => {
+        console.error('Account request failed:', err.message);
+        if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ error: 'Account request failed.' }));
+      });
+      return;
+    }
     if (req.url === '/health' && req.method === 'GET') {
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(JSON.stringify({ ok: true, rooms: rooms.size }));
@@ -139,6 +171,7 @@ export async function startServer(port = Number(process.env.PORT) || 8787) {
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
   httpServer.on('upgrade', (req, socket, head) => {
+    if (req.url === '/ranked' && ranked) return ranked.upgrade(req, socket, head);
     if (req.url !== '/ws') {
       socket.destroy();
       return;
@@ -356,14 +389,23 @@ export async function startServer(port = Number(process.env.PORT) || 8787) {
       clearInterval(heartbeat);
       for (const ws of wss.clients) ws.terminate();
       await new Promise((resolve) => wss.close(resolve));
+      await ranked?.close();
       await new Promise((resolve) => httpServer.close(resolve));
+      accounts?.close();
     },
   };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
-  const server = await startServer();
+  const secure = process.env.NODE_ENV === 'production';
+  const accountDb = process.env.ENGINECUBE_ACCOUNT_DB || (secure ? undefined : resolve('.data/enginecube.sqlite'));
+  if (accountDb) {
+    if (!isAbsolute(accountDb)) throw new Error('ENGINECUBE_ACCOUNT_DB must be an absolute file path.');
+    // A production path must point into an existing persistent mount.
+    if (!secure) mkdirSync(dirname(accountDb), { recursive: true });
+  }
+  const server = await startServer(undefined, { accountDb, secure });
   console.log(`EngineCube listening on port ${server.port}`);
   process.once('SIGTERM', () => void server.close());
 }

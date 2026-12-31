@@ -13,6 +13,9 @@ interface CameraPanelProps {
   onAutoStop?: () => void;
   /** Receives cumulative motion metrics for the current solve, ~10x/sec. */
   onMetrics: (metrics: CameraMetricsSummary) => void;
+  rankedDirection?: LivenessDirection;
+  onLivenessPass?: () => void;
+  lockFacing?: boolean;
 }
 
 const ANALYZE_W = 160;
@@ -42,17 +45,18 @@ function emptySummary(): CameraMetricsSummary {
   };
 }
 
-export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps) {
+export function CameraPanel({ running, onAutoStop, onMetrics, rankedDirection, onLivenessPass, lockFacing }: CameraPanelProps) {
   const [enabled, setEnabled] = useState(true);
+  const [retry, setRetry] = useState(0);
   const [facing, setFacing] = useState<'user' | 'environment'>('user');
   const [starting, setStarting] = useState(false);
   const [live, setLive] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sensitivity, setSensitivity] = useState(55);
-  const [autoStop, setAutoStop] = useState(true);
+  const [autoStop, setAutoStop] = useState(!rankedDirection);
   const [motionPct, setMotionPct] = useState(0);
   const [liveSummary, setLiveSummary] = useState<CameraMetricsSummary>(emptySummary());
-  const [challengeDir, setChallengeDir] = useState<LivenessDirection | null>(null);
+  const [challengeDir, setChallengeDir] = useState<LivenessDirection | null>(rankedDirection ?? null);
   const [lastPassAt, setLastPassAt] = useState(0);
 
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -63,6 +67,7 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
   const runningRef = useRef(running);
   const onMetricsRef = useRef(onMetrics);
   const onAutoStopRef = useRef(onAutoStop);
+  const onLivenessPassRef = useRef(onLivenessPass);
   const thresholdRef = useRef(0.02);
   const autoStopRef = useRef(autoStop);
 
@@ -95,6 +100,7 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
   runningRef.current = running;
   onMetricsRef.current = onMetrics;
   onAutoStopRef.current = onAutoStop;
+  onLivenessPassRef.current = onLivenessPass;
   thresholdRef.current = Math.max(0.004, 0.04 - (sensitivity / 100) * 0.036);
   autoStopRef.current = autoStop;
   challengeRef.current = challengeDir;
@@ -164,7 +170,9 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
       return;
     }
     let cancelled = false;
+    setLive(false);
     setStarting(true);
+    passStreakRef.current = 0;
     setError(null);
     (async () => {
       try {
@@ -182,7 +190,6 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
         streamRef.current = stream;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
-          void videoRef.current.play().catch(() => undefined);
         }
         setLive(true);
       } catch (err) {
@@ -207,7 +214,11 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
       streamRef.current = null;
       prevGrayRef.current = null;
     };
-  }, [enabled, facing]);
+  }, [enabled, facing, retry]);
+
+  useEffect(() => {
+    if (live) void videoRef.current?.play().catch(() => undefined);
+  }, [live, facing]);
 
   // Motion analysis loop (~10 fps on a downscaled grayscale frame)
   useEffect(() => {
@@ -265,6 +276,7 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
         // Liveness challenge: prompt a directional wave while idle; a pass is
         // valid for the next solve started within LIVENESS_VALID_MS.
         if (!challengeRef.current) {
+          if (rankedDirection) return;
           if (nextChallengeAtRef.current === 0) {
             nextChallengeAtRef.current = now + 1500;
           } else if (now >= nextChallengeAtRef.current) {
@@ -276,7 +288,9 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
             setChallengeDir(dir);
           }
         } else {
-          const dir = dominantQuadrantDirection(energies);
+          const direction = dominantQuadrantDirection(energies);
+          const dir = facing === 'user' && direction === 'left' ? 'right'
+            : facing === 'user' && direction === 'right' ? 'left' : direction;
           if (dir === challengeRef.current) {
             passStreakRef.current++;
             if (passStreakRef.current >= LIVENESS_STREAK) {
@@ -286,6 +300,7 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
               passStreakRef.current = 0;
               setChallengeDir(null);
               nextChallengeAtRef.current = now + LIVENESS_VALID_MS;
+              onLivenessPassRef.current?.();
             }
           } else {
             passStreakRef.current = 0;
@@ -337,7 +352,7 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
     }, SAMPLE_MS);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, live]);
+  }, [enabled, live, facing, rankedDirection]);
 
   const statusText = error
     ? 'Camera error'
@@ -368,7 +383,7 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
         />
         {live && challengeDir && !running && (
           <div className="camera-challenge mono">
-            Liveness — wave {DIRECTION_ARROWS[challengeDir]} {challengeDir}
+            Wave on the {challengeDir} side of the preview {DIRECTION_ARROWS[challengeDir]}
           </div>
         )}
         {live &&
@@ -382,7 +397,10 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
           <div className="camera-placeholder">
             {error ? <p>{error}</p> : <p>{starting ? 'Requesting camera…' : 'Camera is off.'}</p>}
             {!starting && (
-              <button className="btn-sm primary" onClick={() => setEnabled(true)}>
+              <button className="btn-sm primary" onClick={() => {
+                if (enabled) setRetry((value) => value + 1);
+                else setEnabled(true);
+              }}>
                 Start camera
               </button>
             )}
@@ -395,17 +413,19 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
         <div className="row-gap-xs">
           <button
             className={`btn-sm ${facing === 'user' ? 'active-btn' : ''}`}
+            disabled={lockFacing}
             onClick={() => setFacing('user')}
           >
             Front
           </button>
           <button
             className={`btn-sm ${facing === 'environment' ? 'active-btn' : ''}`}
+            disabled={lockFacing}
             onClick={() => setFacing('environment')}
           >
             Back
           </button>
-          <button
+          {!rankedDirection && <button
             className="btn-sm"
             onClick={() => {
               setEnabled((v) => !v);
@@ -413,7 +433,7 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
             }}
           >
             {enabled ? 'Stop camera' : 'Start camera'}
-          </button>
+          </button>}
         </div>
         <label className="opt-item camera-sens">
           <span>Motion sensitivity</span>
@@ -426,14 +446,14 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
             aria-label="Motion sensitivity"
           />
         </label>
-        <label className="opt-item">
+        {!rankedDirection && <label className="opt-item">
           <input
             type="checkbox"
             checked={autoStop}
             onChange={(e) => setAutoStop(e.target.checked)}
           />
           <span>Auto-stop when hands go still</span>
-        </label>
+        </label>}
       </div>
 
       {liveSummary.samples > 0 && (
@@ -448,7 +468,7 @@ export function CameraPanel({ running, onAutoStop, onMetrics }: CameraPanelProps
 
       <p className="muted camera-note">
         Video is analyzed on-device at 10 fps and never recorded or uploaded — only motion
-        statistics are attached to your solves for anticheat. Wave in the prompted direction
+        statistics are attached to your solves for anticheat. Wave on the prompted side
         before a solve to pass the liveness check.
       </p>
     </section>

@@ -1,0 +1,39 @@
+name: Check EngineCube
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify engines and online play
+        run: |
+          npm run verify
+          npm run verify:duel
+          npm run verify:anticheat
+          npm run verify:server
+          npm run verify:ranked
+
+      - name: Build
+        env:
+          VITE_SAME_ORIGIN_RELAY: "true"
+        run: npm run build

@@ -64,6 +64,7 @@ interface DuelViewProps {
   onRecordDuel: (match: DuelMatchRecord) => void;
   onClearDuels: () => void;
   onAddSolve: (solve: SolveRecord) => void;
+  onOpenChallenges: () => void;
 }
 
 const PENALTIES: Penalty[] = ['OK', '+2', 'DNF'];
@@ -97,6 +98,7 @@ export function DuelView({
   onRecordDuel,
   onClearDuels,
   onAddSolve,
+  onOpenChallenges,
 }: DuelViewProps) {
   // ---- Setup configuration ----
   const [mode, setMode] = useState<DuelMode>(() => readRoomInvite() ? 'online' : 'ai');
@@ -1122,6 +1124,11 @@ export function DuelView({
                     ? 'Create a room and share its invite link, or join a room with its code.'
                     : 'Pass-and-play: both players solve the same scramble one after another. Times stay hidden until both finish.'}
               </p>
+              {mode === 'online' && (
+                <div className="row-gap-xs">
+                  <button className="btn-sm" onClick={onOpenChallenges}>Challenge by username</button>
+                </div>
+              )}
             </div>
 
             <label className="duel-field">

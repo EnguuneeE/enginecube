@@ -3,10 +3,11 @@ import { DuelMatchRecord } from './engine/duel';
 import { PuzzleId } from './engine/scramble';
 import { Penalty, SolveRecord } from './engine/stats';
 import { DuelView } from './components/DuelView';
+import { RankedDuel } from './components/RankedDuel';
 import { MethodTrainerView } from './components/MethodTrainerView';
 import { ScrambleView } from './components/ScrambleView';
 import { TimerView } from './components/TimerView';
-import { readRoomInvite } from './net/roomInvite';
+import { readChallengeInvite, readRoomInvite } from './net/roomInvite';
 import {
   AppSettings,
   CaseStatus,
@@ -17,7 +18,7 @@ import {
   StoredState,
 } from './utils/storage';
 
-type Tab = 'timer' | 'methods' | 'scrambles' | 'duel';
+type Tab = 'timer' | 'methods' | 'scrambles' | 'duel' | 'ranked';
 const WELCOME_KEY = 'enginecube.welcomeSeen';
 const GUIDE_STEPS: { tab: Tab; tabLabel: string; title: string; description: string }[] = [
   {
@@ -42,18 +43,27 @@ const GUIDE_STEPS: { tab: Tab; tabLabel: string; title: string; description: str
     tab: 'duel',
     tabLabel: 'Duels',
     title: 'Race in Duels',
-    description: 'Choose a computer opponent from Level 1 to Level 4, or select Online to race a friend. Create a room, share the invite link, and start the match once your friend joins.',
+    description: 'Pick a computer opponent or select Online to race a friend. You can share a casual room link or use Challenge by username to send a friendly invitation to someone signed in on the Ranked tab.',
+  },
+  {
+    tab: 'ranked',
+    tabLabel: 'Ranked',
+    title: 'Play your first ranked match',
+    description: 'Sign in on the Ranked tab and select Find match. You start at 100 Elo, and matchmaking looks for someone within 50 Elo. Pass the camera check and race on the same 3×3 scramble. Your rating updates after both solves pass the ranked checks and never drops below 100.',
   },
 ];
 
 export function App() {
   const [state, setState] = useState<StoredState>(() => loadState());
-  const [tab, setTab] = useState<Tab>(() => readRoomInvite() ? 'duel' : 'timer');
+  const [tab, setTab] = useState<Tab>(() => {
+    if (readChallengeInvite()) return 'ranked';
+    return readRoomInvite() ? 'duel' : 'timer';
+  });
   const [focusMode, setFocusMode] = useState(false);
   const welcomeRef = useRef<HTMLDialogElement>(null);
   const [guideStep, setGuideStep] = useState(0);
   const [showWelcome, setShowWelcome] = useState(() => {
-    if (readRoomInvite()) return false;
+    if (readRoomInvite() || readChallengeInvite()) return false;
     try {
       return localStorage.getItem(WELCOME_KEY) !== 'true';
     } catch {
@@ -380,20 +390,24 @@ export function App() {
         </button>
 
         <nav className="main-nav" aria-label="Primary">
-          <button className={tab === 'timer' ? 'active' : ''} onClick={() => setTab('timer')}>
+          <button aria-current={tab === 'timer' ? 'page' : undefined} className={tab === 'timer' ? 'active' : ''} onClick={() => setTab('timer')}>
             Timer
           </button>
-          <button className={tab === 'methods' ? 'active' : ''} onClick={() => setTab('methods')}>
+          <button aria-current={tab === 'methods' ? 'page' : undefined} className={tab === 'methods' ? 'active' : ''} onClick={() => setTab('methods')}>
             Methods
           </button>
           <button
+            aria-current={tab === 'scrambles' ? 'page' : undefined}
             className={tab === 'scrambles' ? 'active' : ''}
             onClick={() => setTab('scrambles')}
           >
             Scrambles
           </button>
-          <button className={tab === 'duel' ? 'active' : ''} onClick={() => setTab('duel')}>
+          <button aria-current={tab === 'duel' ? 'page' : undefined} className={tab === 'duel' ? 'active' : ''} onClick={() => setTab('duel')}>
             Duels
+          </button>
+          <button aria-current={tab === 'ranked' ? 'page' : undefined} className={tab === 'ranked' ? 'active' : ''} onClick={() => setTab('ranked')}>
+            Ranked
           </button>
         </nav>
 
@@ -466,6 +480,12 @@ export function App() {
 
         {tab === 'scrambles' && <ScrambleView onSendToTimer={handleSendToTimer} />}
 
+        {tab === 'ranked' && (
+          <main className="duel-main">
+            <RankedDuel />
+          </main>
+        )}
+
         {tab === 'duel' && (
           <DuelView
             sessions={state.sessions}
@@ -475,6 +495,7 @@ export function App() {
             onRecordDuel={handleRecordDuel}
             onClearDuels={handleClearDuels}
             onAddSolve={handleAddSolve}
+            onOpenChallenges={() => setTab('ranked')}
           />
         )}
       </div>
