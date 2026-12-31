@@ -2,6 +2,7 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { CameraMetricsSummary, LivenessDirection } from '../engine/anticheat';
 import { formatTime } from '../engine/stats';
 import { challengeInviteLink, readChallengeInvite } from '../net/roomInvite';
+import { notifyPresenceAccountChanged } from '../net/presence';
 import { CameraPanel } from './CameraPanel';
 import { EloLeaderboard } from './EloLeaderboard';
 
@@ -151,6 +152,7 @@ export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
       });
       form.reset();
       setAccount(next);
+      notifyPresenceAccountChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Account request failed.');
     } finally {
@@ -165,6 +167,7 @@ export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
     setShowInviteLink(false);
     try {
       setAccount(await accountRequest('/logout'));
+      notifyPresenceAccountChanged();
       go('lobby');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not sign out.');
@@ -181,6 +184,7 @@ export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
       setAccount(current);
       if (current) setConnectionAttempt((attempt) => attempt + 1);
       else {
+        notifyPresenceAccountChanged();
         go('lobby');
         setError('Your session expired. Sign in again to play.');
       }
@@ -211,6 +215,7 @@ export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
       setInvitation(null);
       if (event.code === 1008 && event.reason === 'Sign in again') {
         setAccount(null);
+        notifyPresenceAccountChanged();
         go('lobby');
         setError('Your session expired. Sign in again to play.');
         return;

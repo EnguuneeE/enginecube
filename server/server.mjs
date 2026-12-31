@@ -5,6 +5,7 @@ import { createServer as createHttpServer } from 'node:http';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import sirv from 'sirv';
 import { WebSocketServer } from 'ws';
+import { createPresence } from './presence.mjs';
 
 /**
  * EngineCube duel relay server.
@@ -144,6 +145,40 @@ export async function startServer(port = Number(process.env.PORT) || 8787, optio
     accounts = await openAccounts({ accountDb, accountUrl, accountToken, creatorUsername, secure });
     ranked = createRanked(accounts, secure);
   }
+  const presence = createPresence(accounts, secure);
+
+  function readStats() {
+    const { users, sessions, guests } = presence.snapshot();
+    const { queued, matches } = ranked?.activity() ?? { queued: [], matches: [] };
+    const queueCounts = { ranked: 0, unranked: 0 };
+    for (const { id, username, mode } of queued) {
+      queueCounts[mode]++;
+      users.set(id, { username, status: mode === 'ranked' ? 'Ranked queue' : 'Unranked queue' });
+    }
+    const games = matches.map(({ id, mode, status, players }) => {
+      for (const player of players) {
+        users.set(player.id, { username: player.username, status: `${mode[0].toUpperCase()}${mode.slice(1)} duel` });
+      }
+      return { id, mode, status, players: players.map(({ username }) => username) };
+    });
+    for (const room of rooms.values()) {
+      if (!room.guest || room.phase !== 'rounds' || (room.reveals?.host && room.reveals?.guest)) continue;
+      const players = [room.host, room.guest].map((client, index) => {
+        const account = sessions.get(client.session);
+        if (!account) return client.name || `Guest ${index + 1}`;
+        users.set(account.id, { username: account.username, status: 'Casual duel' });
+        return account.username;
+      });
+      games.push({ id: room.statsId, mode: 'casual', status: `Round ${room.currentRound}`, players });
+    }
+    return {
+      online: users.size + guests,
+      guests,
+      players: [...users.values()].sort((a, b) => a.username.localeCompare(b.username)),
+      queued: queueCounts,
+      games,
+    };
+  }
 
   const httpServer = createHttpServer((req, res) => {
     const path = req.url.split('?')[0];
@@ -153,7 +188,7 @@ export async function startServer(port = Number(process.env.PORT) || 8787, optio
         res.end(JSON.stringify({ error: 'Account play is unavailable right now. You can still join a casual duel.' }));
         return;
       }
-      void accounts.handle(req, res, path).catch((err) => {
+      void accounts.handle(req, res, path, readStats).catch((err) => {
         console.error('Account request failed:', err.message);
         if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ error: 'Account request failed.' }));
@@ -172,6 +207,10 @@ export async function startServer(port = Number(process.env.PORT) || 8787, optio
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
   httpServer.on('upgrade', (req, socket, head) => {
     if (req.url === '/ranked' && ranked) return ranked.upgrade(req, socket, head);
+    if (req.url.startsWith('/presence?')) {
+      const browser = new URLSearchParams(req.url.slice('/presence?'.length)).get('browser');
+      return presence.upgrade(req, socket, head, browser);
+    }
     if (req.url !== '/ws') {
       socket.destroy();
       return;
@@ -265,18 +304,22 @@ export async function startServer(port = Number(process.env.PORT) || 8787, optio
       }
       case 'cheat':
         return sendError(client, 'Clients may not send cheat messages.');
+      case 'bye':
+        room.phase = 'lobby';
+        return relayToPeer(client, msg);
       default:
-        // hello, ready, bye and any informational messages relay as-is.
+        // hello, ready and any informational messages relay as-is.
         return relayToPeer(client, msg);
     }
   }
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
     const client = {
       ws,
       role: null,
       room: null,
       name: '',
+      session: accounts?.getSessionHash(req),
       isAlive: true,
       rateCount: 0,
       rateWindowStart: Date.now(),
@@ -313,6 +356,7 @@ export async function startServer(port = Number(process.env.PORT) || 8787, optio
         client.name = cleanName(payload.name);
         const room = {
           code,
+          statsId: randomBytes(8).toString('hex'),
           host: client,
           guest: null,
           phase: 'lobby',
@@ -390,6 +434,7 @@ export async function startServer(port = Number(process.env.PORT) || 8787, optio
       for (const ws of wss.clients) ws.terminate();
       await new Promise((resolve) => wss.close(resolve));
       await ranked?.close();
+      await presence.close();
       await new Promise((resolve) => httpServer.close(resolve));
       await accounts?.close();
     },

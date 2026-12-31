@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,8 +35,9 @@ async function account(path = '', { username, cookie, post = Boolean(path) } = {
   return { status: response.status, data: await response.json(), cookie: response.headers.get('set-cookie') };
 }
 
-async function connect(cookie) {
-  const ws = new WebSocket(origin.replace('http:', 'ws:') + '/ranked', {
+async function connect(cookie, path = '/ranked') {
+  const key = path === '/ws' ? 'kind' : 'type';
+  const ws = new WebSocket(origin.replace('http:', 'ws:') + path, {
     origin,
     headers: cookie ? { Cookie: cookie } : {},
     handshakeTimeout: 3000,
@@ -46,7 +48,7 @@ async function connect(cookie) {
   const waiters = new Map();
   ws.on('message', (payload) => {
     const message = JSON.parse(payload);
-    const waiter = waiters.get(message.type);
+    const waiter = waiters.get(message[key]);
     if (waiter) waiter(message);
     else inbox.push(message);
   });
@@ -55,9 +57,9 @@ async function connect(cookie) {
     ws.once('error', reject);
   });
   return {
-    send: (type, data) => ws.send(JSON.stringify({ type, ...data })),
+    send: (type, data) => ws.send(JSON.stringify({ [key]: type, ...data })),
     receive(type) {
-      const index = inbox.findIndex((message) => message.type === type);
+      const index = inbox.findIndex((message) => message[key] === type);
       if (index >= 0) return Promise.resolve(inbox.splice(index, 1)[0]);
       return new Promise((resolve, reject) => {
         const timeout = setTimeout(() => {
@@ -72,6 +74,20 @@ async function connect(cookie) {
       });
     },
   };
+}
+
+async function openPresence(browser, cookie) {
+  const ws = new WebSocket(origin.replace('http:', 'ws:') + '/presence?browser=' + browser.repeat(32), {
+    origin,
+    headers: cookie ? { Cookie: cookie } : {},
+    handshakeTimeout: 3000,
+  });
+  clients.add(ws);
+  ws.once('close', () => clients.delete(ws));
+  return new Promise((resolve, reject) => {
+    ws.once('message', (message) => resolve(JSON.parse(message.toString())));
+    ws.once('error', reject);
+  });
 }
 
 async function startMatch(host, guest) {
@@ -277,6 +293,57 @@ try {
   assert.deepEqual(creatorStandings.players.filter((player) => player.creator), [
     { rank: 2, username: 'RankedHost', rating: 116, games: 1, creator: true },
   ]);
+
+  assert.equal((await account('/stats', { post: false })).status, 401);
+  assert.equal((await account('/stats', { cookie: guestCookie, post: false })).status, 403);
+  assert.equal((await openPresence('a', hostCookie)).creator, true);
+  assert.equal((await openPresence('b', hostCookie)).creator, true);
+  assert.equal((await openPresence('c', guestCookie)).creator, false);
+  await Promise.all([openPresence('d'), openPresence('d')]);
+  const statsBefore = await account('/stats', { cookie: hostCookie, post: false });
+  assert.equal(statsBefore.status, 200);
+  assert.equal(statsBefore.data.online, 3);
+  assert.equal(statsBefore.data.guests, 1);
+  assert.deepEqual(statsBefore.data.players.map((player) => player.username), ['RankedGuest', 'RankedHost']);
+
+  const [statsHost, statsGuest] = await Promise.all([connect(hostCookie), connect(guestCookie)]);
+  statsHost.send('queue');
+  await statsHost.receive('queued');
+  const waiting = (await account('/stats', { cookie: hostCookie, post: false })).data;
+  assert.equal(waiting.queued.ranked, 1);
+  assert.equal(waiting.players.find(({ username }) => username === 'RankedHost').status, 'Ranked queue');
+  statsGuest.send('queue');
+  await Promise.all([statsHost.receive('challenged'), statsGuest.receive('challenged')]);
+  const live = (await account('/stats', { cookie: hostCookie, post: false })).data;
+  assert.equal(live.queued.ranked, 0);
+  assert.equal(live.games.length, 1);
+  assert.equal(live.games[0].mode, 'ranked');
+  assert.deepEqual(live.games[0].players, ['RankedHost', 'RankedGuest']);
+  statsGuest.send('leave');
+  await statsHost.receive('cancelled');
+  assert.deepEqual((await account('/stats', { cookie: hostCookie, post: false })).data.games, []);
+
+  const [roomHost, roomGuest] = await Promise.all([connect(hostCookie, '/ws'), connect(null, '/ws')]);
+  roomHost.send('create', { name: 'Host display name' });
+  const { roomCode } = await roomHost.receive('created');
+  roomGuest.send('join', { name: 'Guest Cuber', roomCode });
+  await roomHost.receive('peerJoined');
+  assert.deepEqual((await account('/stats', { cookie: hostCookie, post: false })).data.games, []);
+  const scramble = 'R U R2';
+  const salt = 'stats-test-round';
+  const scrambleHash = createHash('sha256').update(['duel-scramble', scramble, salt].join('|')).digest('hex');
+  roomHost.send('relay', { msg: { type: 'config', puzzle: '3x3', winsNeeded: 1, scrambleHashes: [scrambleHash] } });
+  await roomGuest.receive('relay');
+  roomHost.send('relay', { msg: { type: 'round', round: 1, scramble, salt, startInMs: 5000 } });
+  await roomGuest.receive('relay');
+  const casualStats = (await account('/stats', { cookie: hostCookie, post: false })).data;
+  const [casual] = casualStats.games;
+  assert.equal(casual.mode, 'casual');
+  assert.deepEqual(casual.players, ['RankedHost', 'Guest Cuber']);
+  assert.notEqual(casual.id, roomCode);
+  roomHost.send('relay', { msg: { type: 'bye' } });
+  await roomGuest.receive('relay');
+  assert.deepEqual((await account('/stats', { cookie: hostCookie, post: false })).data.games, []);
   console.log('ALL DUEL, MATCHMAKING, ACCOUNT, AND ELO CHECKS PASSED');
 } finally {
   for (const ws of clients) ws.terminate();

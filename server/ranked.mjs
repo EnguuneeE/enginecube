@@ -197,7 +197,7 @@ export function createRanked(accounts, secure) {
 
   function startMatch(first, second, mode, now) {
     const ranked = mode === 'ranked';
-    const match = { id: randomUUID(), players: [first, second], ranked, timer: null, startBy: null, settlement: null };
+    const match = { id: randomUUID(), players: [first, second], mode, ranked, timer: null, startBy: null, settlement: null };
     matches.add(match);
     match.players.forEach((participant, i) => {
       active.set(participant.id, participant);
@@ -367,6 +367,18 @@ export function createRanked(accounts, secure) {
   });
 
   return {
+    activity() {
+      return {
+        queued: Object.entries(queues).flatMap(([mode, queue]) => [...queue.values()].map(({ id, username }) => ({ id, username, mode }))),
+        matches: [...matches].map((match) => ({
+          id: match.id,
+          mode: match.mode,
+          status: match.settlement ? 'Saving result' : match.startBy === null ? 'Camera check'
+            : match.players.some((player) => player.startedAt !== null) ? 'Solving' : 'Scrambling',
+          players: match.players.map(({ id, username }) => ({ id, username })),
+        })),
+      };
+    },
     async upgrade(req, socket, head) {
       const sessionHash = accounts.getSessionHash(req);
       let account;

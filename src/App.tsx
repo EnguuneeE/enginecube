@@ -3,11 +3,13 @@ import { DuelMatchRecord } from './engine/duel';
 import { PuzzleId } from './engine/scramble';
 import { Penalty, SolveRecord } from './engine/stats';
 import { DuelView } from './components/DuelView';
+import { LiveStatsView } from './components/LiveStatsView';
 import { RankedDuel } from './components/RankedDuel';
 import { MethodTrainerView } from './components/MethodTrainerView';
 import { ScrambleView } from './components/ScrambleView';
 import { TimerView } from './components/TimerView';
 import { readChallengeInvite, readRoomInvite } from './net/roomInvite';
+import { usePresence } from './net/presence';
 import {
   AppSettings,
   CaseStatus,
@@ -18,7 +20,7 @@ import {
   StoredState,
 } from './utils/storage';
 
-type Tab = 'timer' | 'methods' | 'scrambles' | 'duel' | 'ranked';
+type Tab = 'timer' | 'methods' | 'scrambles' | 'duel' | 'ranked' | 'stats';
 const WELCOME_KEY = 'enginecube.welcomeSeen';
 const GUIDE_STEPS: { tab: Tab; tabLabel: string; title: string; description: string }[] = [
   {
@@ -54,8 +56,10 @@ const GUIDE_STEPS: { tab: Tab; tabLabel: string; title: string; description: str
 ];
 
 export function App() {
+  const hasStats = usePresence();
   const [state, setState] = useState<StoredState>(() => loadState());
   const [tab, setTab] = useState<Tab>(() => {
+    if (window.location.hash === '#stats') return 'stats';
     if (readChallengeInvite()) return 'ranked';
     return readRoomInvite() ? 'duel' : 'timer';
   });
@@ -63,7 +67,7 @@ export function App() {
   const welcomeRef = useRef<HTMLDialogElement>(null);
   const [guideStep, setGuideStep] = useState(0);
   const [showWelcome, setShowWelcome] = useState(() => {
-    if (readRoomInvite() || readChallengeInvite()) return false;
+    if (readRoomInvite() || readChallengeInvite() || window.location.hash === '#stats') return false;
     try {
       return localStorage.getItem(WELCOME_KEY) !== 'true';
     } catch {
@@ -389,7 +393,7 @@ export function App() {
           <span>EngineCube</span>
         </button>
 
-        <nav className="main-nav" aria-label="Primary">
+        <nav className={`main-nav${hasStats ? ' has-stats' : ''}`} aria-label="Primary">
           <button aria-current={tab === 'timer' ? 'page' : undefined} className={tab === 'timer' ? 'active' : ''} onClick={() => setTab('timer')}>
             Timer
           </button>
@@ -409,6 +413,11 @@ export function App() {
           <button aria-current={tab === 'ranked' ? 'page' : undefined} className={tab === 'ranked' ? 'active' : ''} onClick={() => setTab('ranked')}>
             Ranked
           </button>
+          {hasStats && (
+            <button aria-current={tab === 'stats' ? 'page' : undefined} className={tab === 'stats' ? 'active' : ''} onClick={() => setTab('stats')}>
+              Stats
+            </button>
+          )}
         </nav>
 
         <div className="topbar-right">
@@ -485,6 +494,8 @@ export function App() {
             <RankedDuel onOpenDuels={() => setTab('duel')} />
           </main>
         )}
+
+        {tab === 'stats' && <LiveStatsView onOpenRanked={() => setTab('ranked')} />}
 
         {tab === 'duel' && (
           <DuelView

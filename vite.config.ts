@@ -8,6 +8,7 @@ export default defineConfig({
     proxy: {
       '/api/account': 'http://127.0.0.1:8787',
       '/ranked': { target: 'ws://127.0.0.1:8787', ws: true },
+      '/presence': { target: 'ws://127.0.0.1:8787', ws: true },
     },
   },
 });

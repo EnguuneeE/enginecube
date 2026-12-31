@@ -149,11 +149,12 @@ export async function openAccounts({ accountDb, accountUrl, accountToken, creato
   const creatorName = creatorUsername?.trim();
   const creator = creatorName ? await get(db, 'SELECT id, username FROM accounts WHERE username = ?', creatorName) : undefined;
   if (creatorName && !creator) console.warn('The configured Creator username has no account.');
+  const isCreator = (row) => Boolean(creator && row?.id === creator.id);
   const publicAccount = (row) => ({
     username: row.username,
     rating: row.rating,
     games: row.games,
-    ...(creator && row.id === creator.id ? { creator: true } : {}),
+    ...(isCreator(row) ? { creator: true } : {}),
   });
   const limits = new Map();
   let nextSweep = 0;
@@ -168,7 +169,7 @@ export async function openAccounts({ accountDb, accountUrl, accountToken, creato
 
   function authenticate(hash) {
     if (!hash) return;
-    return get(db, `SELECT accounts.id, username, rating, games FROM sessions
+    return get(db, `SELECT accounts.id, username, rating, games, expires_at AS expiresAt FROM sessions
       JOIN accounts ON accounts.id = sessions.account_id
       WHERE token_hash = ? AND expires_at > ?`, hash, Date.now());
   }
@@ -200,7 +201,7 @@ export async function openAccounts({ accountDb, accountUrl, accountToken, creato
     return pendingHashes >= 2;
   }
 
-  async function handle(req, res, path) {
+  async function handle(req, res, path, readStats) {
     if (req.method === 'GET' && path === '/api/account/leaderboard') {
       const { rows } = await db.execute(`
         SELECT RANK() OVER (ORDER BY rating DESC) AS rank, id, username, rating, games
@@ -217,6 +218,12 @@ export async function openAccounts({ accountDb, accountUrl, accountToken, creato
       });
     }
     const current = getSessionHash(req);
+    if (req.method === 'GET' && path === '/api/account/stats') {
+      const account = await authenticate(current);
+      if (!account) return accountResponse(res, 401, { error: 'Sign in as the Creator to view live stats.' });
+      if (!isCreator(account)) return accountResponse(res, 403, { error: 'This page is only available to the Creator.' });
+      return accountResponse(res, 200, readStats());
+    }
     if (req.method === 'GET' && path === '/api/account') {
       const account = await authenticate(current);
       return accountResponse(res, 200, { account: account ? publicAccount(account) : null });
@@ -297,7 +304,7 @@ export async function openAccounts({ accountDb, accountUrl, accountToken, creato
   }
 
   return {
-    authenticate, getSessionHash, handle, rateMatch,
+    authenticate, getSessionHash, handle, isCreator, rateMatch,
     profile: async (id) => publicAccount(await byId(db, id)),
     close: () => db.close(),
   };

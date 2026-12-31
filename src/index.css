@@ -1810,6 +1810,68 @@ body {
   min-width: 0;
 }
 
+.live-stats-counts,
+.live-stats-lists {
+  display: grid;
+  gap: 12px;
+}
+
+.live-stats-counts {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+}
+
+.live-stats-counts > div {
+  padding: 12px;
+  background: var(--surface-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.live-stats-counts dt {
+  color: var(--text-muted);
+}
+
+.live-stats-counts dd {
+  margin: 4px 0 0;
+  font-size: clamp(20px, 4vw, 28px);
+}
+
+.live-stats p {
+  margin: 0;
+}
+
+.live-stats-lists {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.live-stats-lists ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.live-stats-lists li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 520px) {
+  .live-stats-counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .live-stats-lists {
+    grid-template-columns: 1fr;
+  }
+}
+
 .ranked-scramble {
   font-size: 1.25rem;
   line-height: 1.5;
@@ -2572,6 +2634,10 @@ body {
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 
+  .main-nav.has-stats {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
   .main-nav button {
     min-height: 44px;
     padding: 4px;
@@ -2773,6 +2839,12 @@ body {
   .modal-panel {
     padding: 16px;
     max-height: 100%;
+  }
+}
+
+@media (max-width: 460px) {
+  .main-nav.has-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
