@@ -1761,6 +1761,45 @@ body {
   max-width: 600px;
 }
 
+.elo-standings {
+  display: grid;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.elo-standings :is(h3, p) {
+  margin: 0;
+}
+
+.elo-leaderboard {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.elo-leaderboard :is(th, td) {
+  padding: 8px 5px;
+  border-bottom: 1px solid var(--border);
+}
+
+.elo-leaderboard thead {
+  color: var(--text-muted);
+}
+
+.elo-leaderboard tbody th {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.elo-leaderboard :is(th, td):nth-child(n + 3) {
+  text-align: right;
+}
+
+.elo-leaderboard .leaderboard-current {
+  background: var(--accent-dim);
+}
+
 .ranked-scramble {
   font-size: 1.25rem;
   line-height: 1.5;

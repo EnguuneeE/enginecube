@@ -239,6 +239,17 @@ try {
   assert.equal(hostResult.account.games, 1);
   assert.equal(guestResult.account.games, 1);
 
+  db.prepare('UPDATE accounts SET rating = ?, games = ? WHERE username = ?').run(116, 3, 'EdgePlayer');
+  const expectedStandings = [
+    { rank: 1, username: 'LegacyPlayer', rating: 132, games: 2 },
+    { rank: 2, username: 'EdgePlayer', rating: 116, games: 3 },
+    { rank: 2, username: 'RankedHost', rating: 116, games: 1 },
+    { rank: 4, username: 'RankedGuest', rating: 100, games: 1 },
+  ];
+  const standings = await account('/leaderboard', { post: false });
+  assert.equal(standings.status, 200);
+  assert.deepEqual(standings.data.players, expectedStandings);
+
   startedAt = await startMatch(host, guest);
   await delay(2250);
   host.send('finish', { metrics: { ...cameraMetrics(startedAt), livenessPassed: false } });
@@ -247,6 +258,7 @@ try {
   assert.equal((await account('', { cookie: hostCookie })).data.account.rating, 116);
 
   await restart();
+  assert.deepEqual((await account('/leaderboard', { post: false })).data.players, expectedStandings);
   assert.equal(legacyRating(), 132);
   assert.equal((await account('', { cookie: hostCookie })).data.account.rating, 116);
   const login = await account('/login', { username: 'rankedguest' });

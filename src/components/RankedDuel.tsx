@@ -3,6 +3,7 @@ import { CameraMetricsSummary, LivenessDirection } from '../engine/anticheat';
 import { formatTime } from '../engine/stats';
 import { challengeInviteLink, readChallengeInvite } from '../net/roomInvite';
 import { CameraPanel } from './CameraPanel';
+import { EloLeaderboard } from './EloLeaderboard';
 
 interface Account {
   username: string;
@@ -509,6 +510,7 @@ export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
           )}
         </>
       )}
+      {(stage === 'lobby' || stage === 'result') && <EloLeaderboard username={username} />}
     </section>
   );
 }

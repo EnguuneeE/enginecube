@@ -129,7 +129,10 @@ export async function openAccounts({ accountDb, accountUrl, accountToken, secure
       token_hash TEXT PRIMARY KEY,
       account_id INTEGER NOT NULL REFERENCES accounts(id),
       expires_at INTEGER NOT NULL
-    )`, 'CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at)', `CREATE TABLE IF NOT EXISTS ranked_matches (
+    )`,
+    'CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at)',
+    'CREATE INDEX IF NOT EXISTS ranked_leaderboard ON accounts(rating DESC, username) WHERE games > 0',
+    `CREATE TABLE IF NOT EXISTS ranked_matches (
       id TEXT PRIMARY KEY,
       first_id INTEGER NOT NULL REFERENCES accounts(id),
       second_id INTEGER NOT NULL REFERENCES accounts(id),
@@ -190,6 +193,18 @@ export async function openAccounts({ accountDb, accountUrl, accountToken, secure
   }
 
   async function handle(req, res, path) {
+    if (req.method === 'GET' && path === '/api/account/leaderboard') {
+      const { rows } = await db.execute(`
+        SELECT RANK() OVER (ORDER BY rating DESC) AS rank, username, rating, games
+        FROM (
+          SELECT username, rating, games FROM accounts WHERE games > 0
+          ORDER BY rating DESC, username COLLATE NOCASE
+          LIMIT 50
+        )
+        ORDER BY rating DESC, username COLLATE NOCASE
+      `);
+      return accountResponse(res, 200, { players: rows });
+    }
     const current = getSessionHash(req);
     if (req.method === 'GET' && path === '/api/account') {
       const account = await authenticate(current);
