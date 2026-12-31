@@ -15,9 +15,9 @@ let origin;
 let db;
 const clients = new Set();
 
-async function restart() {
+async function restart(creatorUsername) {
   if (server) await server.close();
-  server = await startServer(0, { accountDb, secure: false });
+  server = await startServer(0, { accountDb, creatorUsername, secure: false });
   origin = 'http://127.0.0.1:' + server.port;
 }
 
@@ -267,6 +267,16 @@ try {
   const loginCookie = login.cookie.split(';')[0];
   assert.equal((await account('/logout', { cookie: loginCookie })).status, 200);
   assert.equal((await account('', { cookie: loginCookie })).data.account, null);
+  await restart('rankedhost');
+  const owner = await account('', { cookie: hostCookie });
+  assert.deepEqual(owner.data.account, { ...hostResult.account, creator: true });
+  assert.equal((await account('', { cookie: guestCookie })).data.account.creator, undefined);
+  assert.equal((await account('/register', { username: 'RANKEDHOST' })).status, 409);
+  const creatorStandings = (await account('/leaderboard', { post: false })).data;
+  assert.equal(creatorStandings.creator, 'RankedHost');
+  assert.deepEqual(creatorStandings.players.filter((player) => player.creator), [
+    { rank: 2, username: 'RankedHost', rating: 116, games: 1, creator: true },
+  ]);
   console.log('ALL DUEL, MATCHMAKING, ACCOUNT, AND ELO CHECKS PASSED');
 } finally {
   for (const ws of clients) ws.terminate();

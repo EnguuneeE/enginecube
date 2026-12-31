@@ -11,7 +11,6 @@ const MIN_RATING = 100;
 const PREVIOUS_START_RATING = 1200;
 const HASH_OPTIONS = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
 const tokenHash = (token) => createHash('sha256').update(token).digest('hex');
-const publicAccount = (row) => ({ username: row.username, rating: row.rating, games: row.games });
 const execute = (db, sql, ...args) => db.execute({ sql, args });
 const get = async (db, sql, ...args) => (await execute(db, sql, ...args)).rows[0];
 
@@ -108,7 +107,7 @@ async function readCredentials(req) {
   }
 }
 
-export async function openAccounts({ accountDb, accountUrl, accountToken, secure }) {
+export async function openAccounts({ accountDb, accountUrl, accountToken, creatorUsername, secure }) {
   const remote = Boolean(accountUrl);
   if (remote) {
     const url = new URL(accountUrl);
@@ -147,6 +146,15 @@ export async function openAccounts({ accountDb, accountUrl, accountToken, secure
     throw error;
   }
   const byId = (client, id) => get(client, 'SELECT id, username, rating, games FROM accounts WHERE id = ?', id);
+  const creatorName = creatorUsername?.trim();
+  const creator = creatorName ? await get(db, 'SELECT id, username FROM accounts WHERE username = ?', creatorName) : undefined;
+  if (creatorName && !creator) console.warn('The configured Creator username has no account.');
+  const publicAccount = (row) => ({
+    username: row.username,
+    rating: row.rating,
+    games: row.games,
+    ...(creator && row.id === creator.id ? { creator: true } : {}),
+  });
   const limits = new Map();
   let nextSweep = 0;
   let pendingHashes = 0;
@@ -195,15 +203,18 @@ export async function openAccounts({ accountDb, accountUrl, accountToken, secure
   async function handle(req, res, path) {
     if (req.method === 'GET' && path === '/api/account/leaderboard') {
       const { rows } = await db.execute(`
-        SELECT RANK() OVER (ORDER BY rating DESC) AS rank, username, rating, games
+        SELECT RANK() OVER (ORDER BY rating DESC) AS rank, id, username, rating, games
         FROM (
-          SELECT username, rating, games FROM accounts WHERE games > 0
+          SELECT id, username, rating, games FROM accounts WHERE games > 0
           ORDER BY rating DESC, username COLLATE NOCASE
           LIMIT 50
         )
         ORDER BY rating DESC, username COLLATE NOCASE
       `);
-      return accountResponse(res, 200, { players: rows });
+      return accountResponse(res, 200, {
+        players: rows.map((row) => ({ rank: row.rank, ...publicAccount(row) })),
+        ...(creator ? { creator: creator.username } : {}),
+      });
     }
     const current = getSessionHash(req);
     if (req.method === 'GET' && path === '/api/account') {
@@ -226,11 +237,14 @@ export async function openAccounts({ accountDb, accountUrl, accountToken, secure
       return accountResponse(res, 400, { error: 'Use 3–20 letters, numbers or underscores and a 12–128 character password.' });
     }
     const { name, password } = credentials;
+    const registering = path.endsWith('/register');
+    if (registering && creatorName?.toLowerCase() === name.toLowerCase()) {
+      return accountResponse(res, 409, { error: 'That username is reserved.' });
+    }
     if (rateLimited(req, name)) {
       return accountResponse(res, 429, { error: 'Too many attempts. Try again later.' });
     }
 
-    const registering = path.endsWith('/register');
     pendingHashes++;
     let hash, existing, salt;
     try {

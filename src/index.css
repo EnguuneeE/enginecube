@@ -1800,6 +1800,16 @@ body {
   background: var(--accent-dim);
 }
 
+.creator-tag {
+  background: var(--amber-dim);
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+.leaderboard-player {
+  min-width: 0;
+}
+
 .ranked-scramble {
   font-size: 1.25rem;
   line-height: 1.5;

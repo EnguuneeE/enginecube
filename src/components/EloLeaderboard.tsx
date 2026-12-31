@@ -5,10 +5,12 @@ interface PlayerStanding {
   username: string;
   rating: number;
   games: number;
+  creator?: true;
 }
 
 export function EloLeaderboard({ username }: { username?: string }) {
   const [players, setPlayers] = useState<PlayerStanding[]>([]);
+  const [creator, setCreator] = useState<string | undefined>();
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [refresh, setRefresh] = useState(0);
 
@@ -19,9 +21,10 @@ export function EloLeaderboard({ username }: { username?: string }) {
       try {
         const response = await fetch('/api/account/leaderboard', { signal: controller.signal });
         if (!response.ok) throw new Error('Leaderboard unavailable');
-        const data: { players: PlayerStanding[] } = await response.json();
+        const data: { players: PlayerStanding[]; creator?: string } = await response.json();
         if (controller.signal.aborted) return;
         setPlayers(data.players);
+        setCreator(data.creator);
         setStatus('ready');
       } catch {
         if (!controller.signal.aborted) setStatus('error');
@@ -48,6 +51,9 @@ export function EloLeaderboard({ username }: { username?: string }) {
       {status === 'ready' && players.length === 0 && (
         <p className="muted">Players appear here after completing their first ranked match.</p>
       )}
+      {creator && !players.some((player) => player.creator) && (
+        <p className="row-gap-xs room-actions"><span>{creator}</span><span className="pill-tag creator-tag">Creator</span></p>
+      )}
       {players.length > 0 && (
         <table className="elo-leaderboard" aria-label="Top 50 ranked 3×3 players by Elo">
           <thead>
@@ -62,7 +68,12 @@ export function EloLeaderboard({ username }: { username?: string }) {
             {players.map((player) => (
               <tr key={player.username} className={player.username === username ? 'leaderboard-current' : undefined}>
                 <td className="mono">{player.rank}</td>
-                <th scope="row">{player.username}{player.username === username && <span className="muted"> (you)</span>}</th>
+                <th scope="row">
+                  <span className="row-gap-xs room-actions leaderboard-player">
+                    <span>{player.username}{player.username === username && <span className="muted"> (you)</span>}</span>
+                    {player.creator && <span className="pill-tag creator-tag">Creator</span>}
+                  </span>
+                </th>
                 <td className="mono">{player.rating}</td>
                 <td className="mono">{player.games}</td>
               </tr>

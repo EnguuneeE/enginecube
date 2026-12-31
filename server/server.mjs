@@ -135,13 +135,13 @@ export async function startServer(port = Number(process.env.PORT) || 8787, optio
     },
   }) : notFound;
 
-  const { accountDb, accountUrl, accountToken, secure = process.env.NODE_ENV === 'production' } = options;
+  const { accountDb, accountUrl, accountToken, creatorUsername, secure = process.env.NODE_ENV === 'production' } = options;
   let accounts;
   let ranked;
   if (accountDb || accountUrl) {
     const { openAccounts } = await import('./accounts.mjs');
     const { createRanked } = await import('./ranked.mjs');
-    accounts = await openAccounts({ accountDb, accountUrl, accountToken, secure });
+    accounts = await openAccounts({ accountDb, accountUrl, accountToken, creatorUsername, secure });
     ranked = createRanked(accounts, secure);
   }
 
@@ -408,7 +408,8 @@ if (isMain) {
     // A production path must point into an existing persistent mount.
     if (!secure) mkdirSync(dirname(accountDb), { recursive: true });
   }
-  const server = await startServer(undefined, { accountDb, accountUrl, accountToken, secure });
+  const creatorUsername = process.env.ENGINECUBE_CREATOR_USERNAME;
+  const server = await startServer(undefined, { accountDb, accountUrl, accountToken, creatorUsername, secure });
   console.log(`EngineCube listening on port ${server.port}`);
   process.once('SIGTERM', () => void server.close());
 }

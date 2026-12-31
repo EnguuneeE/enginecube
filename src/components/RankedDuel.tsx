@@ -9,6 +9,7 @@ interface Account {
   username: string;
   rating: number;
   games: number;
+  creator?: true;
 }
 
 type QueueMode = 'ranked' | 'unranked';
@@ -388,6 +389,7 @@ export function RankedDuel({ onOpenDuels }: { onOpenDuels: () => void }) {
         <>
           <div className="row-gap-xs room-actions">
             <strong>{account.username}</strong>
+            {account.creator && <span className="pill-tag creator-tag">Creator</span>}
             <span className="pill-tag mono">{account.rating} Elo · {account.games} ranked games</span>
             {(stage === 'lobby' || stage === 'result') && <button className="btn-sm" disabled={busy} onClick={() => void signOut()}>Sign out</button>}
           </div>
